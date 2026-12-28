@@ -8,6 +8,7 @@ data/spotify/
 data/youtube/
 data/uploads/
 data/manual_seeds.json
+data/wifi_access.json
 exports/
 
 # Keep data/.gitkeep tracked

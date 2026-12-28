@@ -1992,3 +1992,20 @@ body {
 .seed-chip.disliked-chip button {
   color: #fecaca;
 }
+
+/* Shown when something the user did wasn't saved */
+.error-toast {
+  position: fixed;
+  top: calc(16px + env(safe-area-inset-top, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1000;
+  max-width: min(560px, calc(100vw - 32px));
+  padding: 12px 18px;
+  border: 1px solid #ef4444;
+  border-radius: 12px;
+  background: #3b1218;
+  color: #fecaca;
+  font-size: 14px;
+  font-weight: 600;
+}

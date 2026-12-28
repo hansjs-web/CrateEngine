@@ -12,6 +12,7 @@ from .audio_dna import (
     score_sonic_similarity,
 )
 from .clusters import build_anchor_map, get_sonic_lanes
+from .db import connect
 from .normalize import (
     clean_artist_display,
     is_talking_or_filler_track,
@@ -27,6 +28,7 @@ from .providers import (
     make_spotify_search_url,
     make_ytm_search_url,
 )
+from .recency import fresh_release_year, recent_cutoff
 
 # Genre-Universal Negative & Positive Feedback Catalogs (works across Hip-Hop, Indie, Pop, Country, Electronic, Jazz, Rock & Metal)
 DISLIKE_REASONS_CATALOG = {
@@ -598,7 +600,7 @@ def generate_recommendations(
 ) -> dict:
     rng = random.Random(refresh_token) if refresh_token is not None else random.Random()
 
-    conn = sqlite3.connect(db_path)
+    conn = connect(db_path)
     conn.row_factory = sqlite3.Row
     ensure_feedback_columns(conn)
     ensure_audio_schema(conn)
@@ -632,7 +634,7 @@ def generate_recommendations(
     expand_seed_artists(db_path, seed_pairs, max_workers=8)
 
     if (obscurity >= 70) or (lane != "all") or (len(seed_pairs) <= 12):
-        conn = sqlite3.connect(db_path)
+        conn = connect(db_path)
         conn.row_factory = sqlite3.Row
         placeholders = ",".join("?" for _ in seed_pairs)
         hop1 = conn.execute(
@@ -653,7 +655,7 @@ def generate_recommendations(
         if hop1:
             expand_seed_artists(db_path, [(r["artist_key"], r["display_name"]) for r in hop1], max_workers=8)
 
-    conn = sqlite3.connect(db_path)
+    conn = connect(db_path)
     conn.row_factory = sqlite3.Row
     anchor_map = build_anchor_map(conn=conn)
 
@@ -921,7 +923,7 @@ def generate_recommendations(
         max_workers=4,
     )
 
-    conn = sqlite3.connect(db_path)
+    conn = connect(db_path)
     conn.row_factory = sqlite3.Row
 
     prelim_items = []
@@ -950,7 +952,7 @@ def generate_recommendations(
         nb_fan = (ea_row["nb_fan"] if ea_row and ea_row["nb_fan"] else cand["nb_fan"]) or 0
 
         track_candidates = [dict(t) for t in ext_tracks]
-        if mode == "new_releases" or era == "2023_2026":
+        if mode == "new_releases" or era == "fresh":
             track_candidates.sort(
                 key=lambda t: (
                     t["preview_url"] != "",
@@ -981,11 +983,11 @@ def generate_recommendations(
                 continue
 
             ry = tr["release_year"] or 0
-            if mode == "new_releases" and ry < 2023:
+            if mode == "new_releases" and ry < fresh_release_year():
                 continue
-            if era == "2023_2026" and ry < 2023:
+            if era == "fresh" and ry < fresh_release_year():
                 continue
-            if era == "2015_2026" and (ry > 0 and ry < 2015):
+            if era == "since_2015" and (ry > 0 and ry < 2015):
                 continue
             if era == "classic_pre2000" and (ry == 0 or ry >= 2000):
                 continue
@@ -1129,7 +1131,7 @@ def generate_recommendations(
 
 
 def _generate_vault_rediscovery(db_path: str, lane: str, vocal_pref: str, limit: int, rng: random.Random) -> dict:
-    conn = sqlite3.connect(db_path)
+    conn = connect(db_path)
     conn.row_factory = sqlite3.Row
 
     reviewed_tracks = {
@@ -1137,7 +1139,7 @@ def _generate_vault_rediscovery(db_path: str, lane: str, vocal_pref: str, limit:
         for r in conn.execute("SELECT entity_key FROM feedback WHERE entity_type = 'track'")
     }
 
-    params = []
+    params = [recent_cutoff()]
     lane_sql = ""
     if lane and lane != "all":
         lane_sql = "AND a.cluster_id = ?"
@@ -1150,7 +1152,7 @@ def _generate_vault_rediscovery(db_path: str, lane: str, vocal_pref: str, limit:
         JOIN artists a ON a.artist_key = t.artist_key
         WHERE a.is_rejected = 0
           AND (t.sp_plays + t.am_plays + t.yt_plays) >= 2
-          AND (t.last_played = '' OR t.last_played < '2024-01-01')
+          AND (t.last_played = '' OR t.last_played < ?)
           {lane_sql}
         ORDER BY t.affinity_score DESC
         LIMIT 160
@@ -1176,7 +1178,7 @@ def _generate_vault_rediscovery(db_path: str, lane: str, vocal_pref: str, limit:
 
     hydrate_candidate_tracks(db_path, chosen_artists, max_workers=4)
 
-    conn = sqlite3.connect(db_path)
+    conn = connect(db_path)
     conn.row_factory = sqlite3.Row
     prelim = []
     for r in chosen_tracks:
@@ -1263,7 +1265,7 @@ def swap_artist_track(db_path: str, current_item: dict) -> dict | None:
     if not akey or not artist_name:
         return None
 
-    conn = sqlite3.connect(db_path)
+    conn = connect(db_path)
     conn.row_factory = sqlite3.Row
     ensure_feedback_columns(conn)
     ensure_audio_schema(conn)
@@ -1336,7 +1338,7 @@ def swap_artist_track(db_path: str, current_item: dict) -> dict | None:
     chosen = _find_eligible(ext_rows)
 
     if not chosen:
-        _, deep_it = itunes_fetch_artist_tracks(artist_name, limit=24)
+        _, deep_it, _ = itunes_fetch_artist_tracks(artist_name, limit=24)
         deep_dz = deezer_fetch_top_tracks(dz_id, artist_name, limit=20) if dz_id else []
         merged = {t["ext_track_id"]: t for t in deep_it}
         for t in deep_dz:

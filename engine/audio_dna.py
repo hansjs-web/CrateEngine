@@ -8,13 +8,13 @@ import sys
 import tempfile
 import urllib.request
 import wave
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 
 import numpy as np
 from scipy import ndimage, signal
 
-from .providers import _ssl_ctx, deezer_fetch_mp3_preview
+from .db import connect
+from .providers import _run_all, _ssl_ctx, deezer_fetch_mp3_preview
 
 AUDIO_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS audio_features (
@@ -305,7 +305,7 @@ def analyze_and_cache_tracks(
     track_items: list[tuple],
     max_workers: int = 6,
 ) -> dict[str, dict]:
-    conn = sqlite3.connect(db_path)
+    conn = connect(db_path)
     conn.row_factory = sqlite3.Row
     ensure_audio_schema(conn)
 
@@ -326,8 +326,8 @@ def analyze_and_cache_tracks(
         elif purl:
             to_analyze.append((tid, purl, a_name, t_name))
 
+    conn.close()
     if not to_analyze:
-        conn.close()
         return out
 
     def _worker(entry):
@@ -338,39 +338,35 @@ def analyze_and_cache_tracks(
         return tid, extract_dsp_features(pcm)
 
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        futures = [pool.submit(_worker, item) for item in to_analyze]
-        for fut in as_completed(futures):
-            try:
-                tid, feat = fut.result()
-            except Exception:
-                continue
-            if not feat:
-                continue
-            out[tid] = feat
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO audio_features (
-                    track_id, melodic_score, vocal_clean_score, vocal_brightness,
-                    tempo_bpm, groove_score, riff_heaviness, dynamic_drama,
-                    vocal_label, melody_label, embedding_json, analyzed_at
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-                """,
-                (
-                    tid,
-                    feat["melodic_score"],
-                    feat["vocal_clean_score"],
-                    feat["vocal_brightness"],
-                    feat["tempo_bpm"],
-                    feat["groove_score"],
-                    feat["riff_heaviness"],
-                    feat["dynamic_drama"],
-                    feat["vocal_label"],
-                    feat["melody_label"],
-                    json.dumps(feat["embedding"]),
-                    ts,
-                ),
-            )
+    results = _run_all(_worker, to_analyze, max_workers)
+    conn = connect(db_path)
+    for tid, feat in results:
+        if not feat:
+            continue
+        out[tid] = feat
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO audio_features (
+                track_id, melodic_score, vocal_clean_score, vocal_brightness,
+                tempo_bpm, groove_score, riff_heaviness, dynamic_drama,
+                vocal_label, melody_label, embedding_json, analyzed_at
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                tid,
+                feat["melodic_score"],
+                feat["vocal_clean_score"],
+                feat["vocal_brightness"],
+                feat["tempo_bpm"],
+                feat["groove_score"],
+                feat["riff_heaviness"],
+                feat["dynamic_drama"],
+                feat["vocal_label"],
+                feat["melody_label"],
+                json.dumps(feat["embedding"]),
+                ts,
+            ),
+        )
 
     conn.commit()
     conn.close()
@@ -405,7 +401,7 @@ def compute_user_sonic_profile(db_path: str, lane: str = "all") -> dict:
     2. General likes / general dislikes (no specific reason, or 'overall_sound'): broader weight across all 24 dimensions.
     3. Familiar library tracks + equal-weight explicit ratings (zero duration bias).
     """
-    conn = sqlite3.connect(db_path)
+    conn = connect(db_path)
     conn.row_factory = sqlite3.Row
     ensure_audio_schema(conn)
 

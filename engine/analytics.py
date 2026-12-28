@@ -1,4 +1,3 @@
-import glob
 import json
 import os
 import re
@@ -8,7 +7,10 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 
 from .audio_dna import ensure_audio_schema
+from . import recency
 from .clusters import get_sonic_lanes
+from .db import connect
+from .ingest import load_spotify_events
 from .recommender import (
     DISLIKE_REASONS_CATALOG,
     LIKE_REASONS_CATALOG,
@@ -57,7 +59,7 @@ def ensure_analytics_schema(conn: sqlite3.Connection):
 def invalidate_temporal_cache(db_path: str):
     if not os.path.exists(db_path):
         return
-    conn = sqlite3.connect(db_path)
+    conn = connect(db_path)
     ensure_analytics_schema(conn)
     conn.execute("DELETE FROM analytics_history_cache")
     conn.commit()
@@ -67,7 +69,7 @@ def invalidate_temporal_cache(db_path: str):
 def log_ui_event(db_path: str, category: str, action: str, source: str = "ui", detail: str = ""):
     if not action:
         return
-    conn = sqlite3.connect(db_path)
+    conn = connect(db_path)
     ensure_analytics_schema(conn)
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     conn.execute(
@@ -87,7 +89,7 @@ def log_recommendation_run(
     items: list[dict],
     latency_ms: int,
 ):
-    conn = sqlite3.connect(db_path)
+    conn = connect(db_path)
     ensure_analytics_schema(conn)
     cnt = len(items)
     avg_match = round(sum(it.get("match_pct", 0) for it in items) / cnt, 1) if cnt else 0.0
@@ -116,30 +118,23 @@ def _compute_raw_temporal_history(data_dir: str) -> dict:
     hours_clock = [0] * 24
     weekdays = [0] * 7
 
-    sp_files = sorted(glob.glob(os.path.join(data_dir, "spotify", "Streaming_History_Audio_*.json")))
-    for fpath in sp_files:
-        try:
-            with open(fpath, "r", encoding="utf-8") as fh:
-                rows = json.load(fh)
-        except Exception:
+    for r in load_spotify_events(data_dir):
+        if not r.get("master_metadata_track_name"):
             continue
-        for r in rows:
-            if not r.get("master_metadata_track_name"):
-                continue
-            ms = int(r.get("ms_played") or 0)
-            ts = r.get("ts") or ""
-            if len(ts) >= 4 and ts[:4].isdigit():
-                yr = ts[:4]
-                if ms >= 30000:
-                    years_sp[yr] += 1
-                years_sp_hrs[yr] += ms / 3_600_000.0
-            if ms >= 45000 and len(ts) >= 16:
-                try:
-                    dt = datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone()
-                    hours_clock[dt.hour] += 1
-                    weekdays[dt.weekday()] += 1
-                except ValueError:
-                    pass
+        ms = int(r.get("ms_played") or 0)
+        ts = r.get("ts") or ""
+        if len(ts) >= 4 and ts[:4].isdigit():
+            yr = ts[:4]
+            if ms >= 30000:
+                years_sp[yr] += 1
+            years_sp_hrs[yr] += ms / 3_600_000.0
+        if ms >= 45000 and len(ts) >= 16:
+            try:
+                dt = datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone()
+                hours_clock[dt.hour] += 1
+                weekdays[dt.weekday()] += 1
+            except ValueError:
+                pass
 
     am_path = os.path.join(data_dir, "apple_music", "tracks.json")
     if os.path.exists(am_path):
@@ -188,7 +183,7 @@ def _compute_raw_temporal_history(data_dir: str) -> dict:
     all_years = sorted(
         set(years_sp.keys()) | set(years_am_played.keys()) | set(years_am_added.keys()) | set(years_yt.keys())
     )
-    all_years = [y for y in all_years if "2010" <= y <= "2027"]
+    all_years = [y for y in all_years if 2010 <= int(y) <= recency.today().year + 1]
 
     timeline = []
     for y in all_years:
@@ -279,7 +274,7 @@ def _compute_chronological_swap_diagnostics(conn: sqlite3.Connection) -> dict:
 
 
 def build_analytics_payload(data_dir: str, db_path: str) -> dict:
-    conn = sqlite3.connect(db_path)
+    conn = connect(db_path)
     conn.row_factory = sqlite3.Row
     ensure_analytics_schema(conn)
     ensure_feedback_columns(conn)

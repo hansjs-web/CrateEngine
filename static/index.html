@@ -9,7 +9,7 @@
   <meta name="theme-color" content="#0a0c10" />
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
   <title>CrateEngine · Personal Music Recommendation &amp; Sonic DNA Studio</title>
-  <link rel="stylesheet" href="/styles.css?v=1" />
+  <link rel="stylesheet" href="/styles.css?v=2" />
 </head>
 <body>
   <div id="ambient-glow"></div>
@@ -45,9 +45,9 @@
           <div class="mode-pills" id="mode-pills">
             <button class="mode-pill active" data-mode="taste_and_discovery" title="Blends familiar music and new discoveries to build the most accurate preference map">🧭 Taste Map &amp; Discovery</button>
             <button class="mode-pill" data-mode="unheard_artists" title="Optional pure-novelty mode: 0 plays in your imported sources">✨ Strictly New Artists</button>
-            <button class="mode-pill" data-mode="new_releases" title="2023–2026 albums &amp; singles from both familiar favorites and new artists">🔥 Fresh Releases (2023–26)</button>
+            <button class="mode-pill" data-mode="new_releases" title="Albums &amp; singles from the last 3 years, from both familiar favorites and new artists">🔥 Fresh Releases (Last 3 Years)</button>
             <button class="mode-pill" data-mode="familiar_deep_cuts" title="Familiar &amp; lightly-sampled artists from your orbit">🎯 Orbit &amp; Deep Cuts</button>
-            <button class="mode-pill" data-mode="vault_rediscovery" title="Favorites from your imported archive you haven't played since before 2024">🕰️ Forgotten Vault</button>
+            <button class="mode-pill" data-mode="vault_rediscovery" title="Favorites from your imported archive you haven't played in 3 years">🕰️ Forgotten Vault</button>
           </div>
         </div>
 
@@ -116,8 +116,8 @@
           <label class="control-label">Release Era Filter</label>
           <select id="era-select" class="era-select">
             <option value="any">Any Release Era</option>
-            <option value="2023_2026">2023 – 2026 (New Era)</option>
-            <option value="2015_2026">2015 – 2026 (Modern)</option>
+            <option value="fresh">Last 3 Years (New Era)</option>
+            <option value="since_2015">2015 – Now (Modern)</option>
             <option value="2000_2014">2000 – 2014</option>
             <option value="classic_pre2000">Pre-2000 Classics</option>
           </select>
@@ -583,17 +583,19 @@
       <div class="network-modal-head">
         <div>
           <h3>📱 Open CrateEngine on Your iPad, iPhone, or Home Wi-Fi</h3>
-          <p class="hint">Point your iPad/phone Camera at the QR code below, or open either address in any browser on your home network.</p>
+          <p class="hint">Use CrateEngine from the couch, synced live with this computer.</p>
         </div>
         <button id="btn-close-network" class="act-btn" title="Close">✕</button>
       </div>
       <div id="network-modal-body" class="network-modal-body">
-        <p class="hint">Loading home-network address…</p>
+        <p class="hint">Checking iPad access…</p>
       </div>
     </div>
   </div>
 
+  <div id="error-toast" class="error-toast hidden" role="alert"></div>
+
   <script src="https://www.youtube.com/iframe_api"></script>
-  <script src="/app.js?v=1"></script>
+  <script src="/app.js?v=2"></script>
 </body>
 </html>
