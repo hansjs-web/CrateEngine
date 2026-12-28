@@ -1,0 +1,599 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="CrateEngine" />
+  <meta name="theme-color" content="#0a0c10" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  <title>CrateEngine · Personal Music Recommendation &amp; Sonic DNA Studio</title>
+  <link rel="stylesheet" href="/styles.css?v=1" />
+</head>
+<body>
+  <div id="ambient-glow"></div>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-icon">◉</div>
+      <div>
+        <h1>CrateEngine <span class="badge-pro">Multi-Platform + Sonic DNA</span></h1>
+        <p class="brand-sub" id="dna-summary-line">Ready to map your musical taste across any genre or streaming service…</p>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <nav class="nav-tabs">
+        <button class="nav-tab active" data-tab="discover">Discover</button>
+        <button class="nav-tab" data-tab="crate">👍 Liked &amp; Crate <span class="pill-count" id="crate-badge">0</span></button>
+        <button class="nav-tab" data-tab="analytics">📊 Analytics &amp; Lab</button>
+        <button class="nav-tab" data-tab="dna">My Taste &amp; Lanes</button>
+        <button class="nav-tab" data-tab="setup">➕ Setup &amp; Sources</button>
+        <button class="nav-tab" data-tab="guide">📖 Guide</button>
+      </nav>
+      <button id="btn-open-network" class="btn-secondary btn-ipad-link" title="Open CrateEngine on your iPad, iPhone, or any home Wi-Fi browser">📱 iPad / Wi-Fi</button>
+    </div>
+  </header>
+
+  <!-- ==================== TAB 1: DISCOVER ==================== -->
+  <main id="tab-discover" class="tab-view active">
+    <section class="control-deck">
+      <div class="control-row">
+        <div class="control-group">
+          <label class="control-label">Discovery &amp; Preference-Mapping Mode <span class="hint">(familiar &amp; unfamiliar ratings carry equal training weight)</span></label>
+          <div class="mode-pills" id="mode-pills">
+            <button class="mode-pill active" data-mode="taste_and_discovery" title="Blends familiar music and new discoveries to build the most accurate preference map">🧭 Taste Map &amp; Discovery</button>
+            <button class="mode-pill" data-mode="unheard_artists" title="Optional pure-novelty mode: 0 plays in your imported sources">✨ Strictly New Artists</button>
+            <button class="mode-pill" data-mode="new_releases" title="2023–2026 albums &amp; singles from both familiar favorites and new artists">🔥 Fresh Releases (2023–26)</button>
+            <button class="mode-pill" data-mode="familiar_deep_cuts" title="Familiar &amp; lightly-sampled artists from your orbit">🎯 Orbit &amp; Deep Cuts</button>
+            <button class="mode-pill" data-mode="vault_rediscovery" title="Favorites from your imported archive you haven't played since before 2024">🕰️ Forgotten Vault</button>
+          </div>
+        </div>
+
+        <div class="control-actions">
+          <button id="btn-spin" class="btn-primary">🎲 Spin Fresh Crate</button>
+          <button id="btn-radio" class="btn-secondary" title="Play through crate hands-free">▶ Auto-Dig Radio</button>
+        </div>
+      </div>
+
+      <!-- Dynamic Sonic Lanes -->
+      <div class="control-group">
+        <label class="control-label">Sonic Lane <span class="hint">(auto-clustered from your artists, playlists &amp; genres — rename anytime in My Taste &amp; Lanes)</span></label>
+        <div class="lane-pills" id="lane-pills">
+          <button class="lane-pill active" data-lane="all" style="--lane-color:#f59e0b">All Lanes · Smart Mix</button>
+        </div>
+      </div>
+
+      <!-- Sliders + Vocal/Melody Style + Custom Seed Steering -->
+      <div class="sliders-grid">
+        <div class="seed-box">
+          <label class="control-label">Steer by Specific Artist Seeds <span class="hint">(optional — overrides lane with any 1–4 artists)</span></label>
+          <div class="seed-input-wrap">
+            <div id="seed-chips" class="seed-chips"></div>
+            <input type="text" id="seed-input" placeholder="Type any artist in any genre (e.g. Radiohead, Kendrick Lamar, Khruangbin)…" autocomplete="off" />
+            <div id="seed-dropdown" class="seed-dropdown hidden"></div>
+          </div>
+        </div>
+
+        <div class="slider-box">
+          <div class="slider-header">
+            <label class="control-label">Underground / Deep-Cut Dial</label>
+            <span id="obscurity-label" class="slider-val">Cult Sweet Spot (55)</span>
+          </div>
+          <input type="range" id="obscurity-slider" min="0" max="100" value="55" />
+          <div class="slider-ticks">
+            <span>Established</span>
+            <span>Cult (5K–100K)</span>
+            <span>Deep Underground</span>
+          </div>
+        </div>
+
+        <div class="slider-box">
+          <div class="slider-header">
+            <label class="control-label">Taste Pull: All-Time ↔ Recent</label>
+            <span id="momentum-label" class="slider-val">Balanced (55%)</span>
+          </div>
+          <input type="range" id="momentum-slider" min="0" max="100" value="55" />
+          <div class="slider-ticks">
+            <span>All-Time Core</span>
+            <span>Balanced</span>
+            <span>Recent Momentum</span>
+          </div>
+        </div>
+
+        <div class="slider-box">
+          <label class="control-label">Vocal &amp; Melody Profile (Audio DSP)</label>
+          <select id="vocal-select" class="era-select">
+            <option value="any">Auto-Learned Sonic DNA</option>
+            <option value="clean_soaring">🎤 Clean / Smooth Vocals</option>
+            <option value="melodic_hooks">🎵 Lush Melody &amp; Hooks</option>
+            <option value="gritty_aggressive">🔥 Raw / High-Energy Drive</option>
+          </select>
+        </div>
+
+        <div class="slider-box era-box">
+          <label class="control-label">Release Era Filter</label>
+          <select id="era-select" class="era-select">
+            <option value="any">Any Release Era</option>
+            <option value="2023_2026">2023 – 2026 (New Era)</option>
+            <option value="2015_2026">2015 – 2026 (Modern)</option>
+            <option value="2000_2014">2000 – 2014</option>
+            <option value="classic_pre2000">Pre-2000 Classics</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="active-seeds-bar" class="active-seeds-bar"></div>
+    </section>
+
+    <section id="results-status" class="results-status hidden">
+      <div class="spinner"></div>
+      <span id="status-msg">Analyzing 30s audio waveforms for vocal texture, melodic richness &amp; graph convergence…</span>
+    </section>
+
+    <section id="cards-grid" class="cards-grid"></section>
+  </main>
+
+  <!-- ==================== TAB 2: LIKED ARTISTS & CRATE REVIEW HUB ==================== -->
+  <main id="tab-crate" class="tab-view">
+    <section class="crate-header">
+      <div>
+        <h2>👍 Liked Artists &amp; Discovery Crate</h2>
+        <p class="hint">Every artist you click <b>👍</b> or <b>★</b> on moves here for future album deep-dives across Apple Music, Spotify, or YouTube Music.</p>
+      </div>
+      <div class="crate-export-btns">
+        <div class="subview-pills">
+          <button class="subview-pill active" data-subview="bands" id="btn-view-bands">🎸 Artists to Review</button>
+          <button class="subview-pill" data-subview="tracks" id="btn-view-tracks">🎵 Track List</button>
+        </div>
+        <button id="btn-export-csv" class="btn-secondary">⬇ CSV</button>
+        <button id="btn-export-m3u" class="btn-secondary">⬇ M3U8</button>
+        <button id="btn-push-apple" class="btn-primary"> Export / Sync Playlist</button>
+      </div>
+    </section>
+    <div id="export-toast" class="export-toast hidden"></div>
+
+    <section id="liked-bands-grid" class="liked-bands-grid"></section>
+    <section id="crate-list" class="crate-list hidden"></section>
+  </main>
+
+  <!-- ==================== TAB 3: ANALYTICS & ENGINE LAB ==================== -->
+  <main id="tab-analytics" class="tab-view">
+    <section class="crate-header">
+      <div>
+        <h2>📊 Recommendation Engine Diagnostics &amp; Musical Taste Lab</h2>
+        <p class="hint">Live empirical proof of how CrateEngine performs on your ratings, UI ergonomics, and cross-platform listening trends.</p>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <a href="/api/export/beta_feedback" class="btn-primary" style="text-decoration:none;" title="Download a privacy-safe summary of approval rates, swap rescue &amp; button usage (no raw library tracks)">⬇ Export Beta Feedback (.md)</a>
+        <button id="btn-refresh-analytics" class="btn-secondary">↻ Refresh Telemetry</button>
+      </div>
+    </section>
+
+    <section id="analytics-kpis" class="dna-hero"></section>
+    <p id="familiarity-note" class="hint" style="margin:-14px 0 18px 2px;"></p>
+
+    <section class="analytics-card wide-card">
+      <div class="analytics-card-head">
+        <div>
+          <h3>Engine Learning &amp; Hit-Rate Trajectory</h3>
+          <p class="hint">Rolling 15-rating win rate (emerald) vs. cumulative win rate (amber) across every 👍 and 👎 click in chronological order.</p>
+        </div>
+        <div class="chart-legend">
+          <span><i class="dot" style="background:#10b981"></i> Rolling 15-Vote Hit %</span>
+          <span><i class="dot" style="background:#f59e0b"></i> Cumulative Hit %</span>
+        </div>
+      </div>
+      <div id="chart-learning-curve" class="svg-chart-wrap"></div>
+    </section>
+
+    <section class="analytics-grid-2">
+      <div class="analytics-card">
+        <div class="analytics-card-head" style="margin-bottom:6px;">
+          <div>
+            <h3>Interface &amp; Button Click Frequency</h3>
+            <p class="hint">Tracks every control across triage, playback, steering, and service handoff to evaluate UI effectiveness.</p>
+          </div>
+          <span class="fan-badge" id="ui-total-clicks-badge">0 clicks</span>
+        </div>
+        <div id="chart-ui-buttons" class="bars-stack"></div>
+      </div>
+
+      <div class="analytics-card">
+        <h3>Ergonomics &amp; Swap-Button Effectiveness</h3>
+        <p class="hint">Where you trigger actions (cards vs. player bar vs. keyboard) and strict chronological <b>🔄 Swap Song</b> rescue outcomes.</p>
+        <h4 class="subchart-title">Interaction Channel Split</h4>
+        <div id="chart-ui-sources" class="bars-stack"></div>
+        <h4 class="subchart-title" style="margin-top:16px;">Control Effectiveness Highlights</h4>
+        <div id="ui-effectiveness-cards" class="acoustic-delta-list" style="margin-top:8px;"></div>
+      </div>
+    </section>
+
+    <section class="analytics-card wide-card">
+      <div class="analytics-card-head" style="margin-bottom:8px;">
+        <div>
+          <h3>Listening Duration &amp; Playback Source Telemetry</h3>
+          <p class="hint">Captures actual seconds heard, % of song completed, source (YouTube vs. 30s preview), playback mode, and +25s jumps. <b>Analytics-only</b> — listening duration never modifies rating weight.</p>
+        </div>
+        <span class="fan-badge" id="listen-tracked-badge">0 tracked</span>
+      </div>
+      <div id="chart-listening-telemetry" class="analytics-grid-3" style="margin-bottom:0;"></div>
+    </section>
+
+    <section class="analytics-grid-2">
+      <div class="analytics-card">
+        <h3>What Attracts Your Ear — Positive Rating Reasons</h3>
+        <p class="hint">Specific selections apply strong <b>1.80x</b> pull <i>only</i> to chosen traits (<b>0.0</b> to incidental traits); one-click <b>👍 Like</b> or <b>Overall sound</b> applies broader <b>0.55x</b> endorsement.</p>
+        <div id="chart-like-reasons" class="bars-stack" style="margin-top:10px;"></div>
+      </div>
+
+      <div class="analytics-card">
+        <h3>Why You Pass — Explicit vs. General Attribution</h3>
+        <p class="hint">Explicit objections apply <b>1.80x</b> negative weight <i>only</i> to that trait (<b>0.0</b> to incidental sonics; disliking a vocalist touches <b>0</b> sonics). General passes apply broader <b>0.55x</b> weight.</p>
+        <div id="chart-dislike-reasons" class="dislike-analytics-grid" style="margin-top:10px;grid-template-columns:1fr;"></div>
+      </div>
+    </section>
+
+    <section class="analytics-grid-2">
+      <div class="analytics-card">
+        <h3>Hit Rate by Sonic Lane</h3>
+        <p class="hint">Which of your auto-generated Sonic Lanes are converting highest.</p>
+        <div id="chart-lane-winrate" class="bars-stack"></div>
+      </div>
+
+      <div class="analytics-card">
+        <h3>Algorithm Verification: Underground &amp; Multi-Seed Lift</h3>
+        <p class="hint">Does deeper underground digging and multi-seed convergence predict your thumbs-ups?</p>
+        <h4 class="subchart-title">By Artist Popularity / Fan Tier</h4>
+        <div id="chart-obscurity-lift" class="bars-stack"></div>
+        <h4 class="subchart-title" style="margin-top:16px;">By Seed Graph Convergence</h4>
+        <div id="chart-convergence-lift" class="bars-stack"></div>
+      </div>
+    </section>
+
+    <section class="analytics-grid-2">
+      <div class="analytics-card">
+        <h3>What Your Ear Accepts vs. Rejects (Waveform Radar)</h3>
+        <p class="hint">6-axis STFT/HPSS acoustic comparison between songs you rated <b>👍 Like</b> vs. <b>👎 Pass</b>.</p>
+        <div class="radar-split">
+          <div id="chart-acoustic-radar" class="radar-svg-box"></div>
+          <div id="table-acoustic-deltas" class="acoustic-delta-list"></div>
+        </div>
+      </div>
+
+      <div class="analytics-card">
+        <h3>Cross-Platform Listening Timeline</h3>
+        <p class="hint">Annual activity across imported Spotify streams, Apple Music tracks, and YouTube Music plays.</p>
+        <div class="chart-legend" style="margin:8px 0 10px;">
+          <span><i class="dot" style="background:#10b981"></i> Spotify</span>
+          <span><i class="dot" style="background:#fa2d48"></i> Apple Music</span>
+          <span><i class="dot" style="background:#f59e0b"></i> YouTube Music</span>
+        </div>
+        <div id="chart-platform-timeline" class="svg-chart-wrap"></div>
+      </div>
+    </section>
+
+    <section class="analytics-grid-3">
+      <div class="analytics-card">
+        <h3>Sonic Lane Listening Share</h3>
+        <p class="hint">Share of your effective listening weight across your auto-clustered Sonic Lanes.</p>
+        <div id="chart-taste-share" class="bars-stack" style="margin-top:12px;"></div>
+      </div>
+
+      <div class="analytics-card">
+        <h3>24-Hour Listening Clock &amp; Source Overlap</h3>
+        <p class="hint">When you listen most (from timestamped history) &amp; cross-service artist overlap.</p>
+        <div id="chart-hour-clock" class="svg-chart-wrap" style="margin-top:10px;"></div>
+        <div id="chart-platform-overlap" class="bars-stack" style="margin-top:14px;"></div>
+      </div>
+
+      <div class="analytics-card">
+        <h3>Zero-Skip Pillars vs. High-Skip Fatigue</h3>
+        <p class="hint">Highest completion loyalty vs. highest skip rates in imported history.</p>
+        <div id="lists-loyalty-skip" style="margin-top:10px;"></div>
+      </div>
+    </section>
+
+    <section class="analytics-card wide-card" style="margin-top:18px;">
+      <h3>Recent Engine Spin Telemetry</h3>
+      <p class="hint">Every crate spin logs mode, lane, underground dial, candidate convergence, and execution latency.</p>
+      <div id="table-recent-runs" class="runs-table-wrap"></div>
+    </section>
+  </main>
+
+  <!-- ==================== TAB 4: MY TASTE & SONIC LANES ==================== -->
+  <main id="tab-dna" class="tab-view">
+    <section class="dna-hero" id="dna-stats-cards"></section>
+
+    <section class="dna-section">
+      <h2>Your Measured Audio &amp; Vocal Signature <span class="hint">(learned from your imported favorites + live 👍 / 👎 ratings via STFT/HPSS waveform analysis)</span></h2>
+      <div id="sonic-dna-bars" class="sonic-dna-panel"></div>
+    </section>
+
+    <section class="dna-section">
+      <h2>High-Momentum Favorites <span class="hint">(click any artist to launch a custom seed crate)</span></h2>
+      <div id="momentum-chips" class="artist-chip-cloud"></div>
+    </section>
+
+    <section class="dna-section">
+      <h2>Your Auto-Generated Sonic Lanes <span class="hint">(click ✎ Rename to customize any lane title, or click any artist to steer)</span></h2>
+      <div id="dna-lanes-grid" class="dna-lanes-grid"></div>
+    </section>
+
+    <section class="dna-section">
+      <h2>Suppressed / High-Skip Filter <span class="hint">(explicitly disliked during setup or consistently skipped in streaming history)</span></h2>
+      <div id="rejected-chips" class="artist-chip-cloud muted"></div>
+    </section>
+  </main>
+
+  <!-- ==================== TAB 5: ONBOARDING & STREAMING SOURCES STUDIO ==================== -->
+  <main id="tab-setup" class="tab-view">
+    <section class="setup-hero-banner" id="setup-hero-banner">
+      <div>
+        <h2>🚀 Welcome to CrateEngine — Build Your Personal Taste Brain</h2>
+        <p class="hint" style="font-size:13.5px;margin-top:4px;">
+          Start in 60 seconds by picking <b>5–15 favorite artists</b> across <i>any</i> styles of music, or connect your <b>Apple Music</b>, <b>Spotify</b>, and <b>YouTube Music</b> history below. You can combine both—and add more history files days later without losing a single rating.
+        </p>
+      </div>
+      <div id="setup-current-pill" class="fan-badge" style="font-size:12.5px;padding:6px 12px;">0 artists loaded</div>
+    </section>
+
+    <div id="setup-toast" class="export-toast hidden"></div>
+
+    <!-- TRACK A: INSTANT ARTIST ONBOARDING (ANY GENRE) -->
+    <section class="analytics-card wide-card">
+      <div class="analytics-card-head">
+        <div>
+          <h3>Option 1 · Instant Artist Setup (60 Seconds — Zero Files Required)</h3>
+          <p class="hint">Search any artist in the world or tap from the multi-genre starter shelf below. CrateEngine will automatically cluster your picks into custom Sonic Lanes.</p>
+        </div>
+        <button id="btn-save-manual-seeds" class="btn-primary">🚀 Build My Taste Engine &amp; Start Discovering →</button>
+      </div>
+
+      <div class="onboard-search-row">
+        <div class="seed-input-wrap" style="flex:1;margin-top:0;">
+          <input type="text" id="onboard-artist-input" placeholder="Search any artist or band (e.g. Kendrick Lamar, Phoebe Bridgers, Daft Punk, Chris Stapleton, Gojira)…" autocomplete="off" />
+          <div id="onboard-artist-dropdown" class="seed-dropdown hidden"></div>
+        </div>
+      </div>
+
+      <!-- Multi-Genre Quick-Tap Shelf -->
+      <div style="margin-top:14px;">
+        <div class="subchart-title" style="margin-top:0;">Quick-Tap Starter Shelf (10 Musical Worlds — click + to like or ✕ to avoid)</div>
+        <div id="starter-genre-tabs" class="mode-pills" style="margin-bottom:10px;"></div>
+        <div id="starter-genre-artists" class="starter-artists-wrap"></div>
+      </div>
+
+      <div class="analytics-grid-2" style="margin-top:16px;margin-bottom:0;">
+        <div class="dislike-stat-card" style="padding:13px 15px;">
+          <div class="hbar-top">
+            <span style="color:#6ee7b7;">★ Your Favorite Seed Artists (<span id="fav-seeds-count">0</span>)</span>
+            <span class="hint">Aim for 5–15+ across your favorite styles</span>
+          </div>
+          <div id="fav-seeds-tray" class="artist-chip-cloud" style="margin-top:8px;min-height:36px;"></div>
+        </div>
+
+        <div class="dislike-stat-card" style="padding:13px 15px;">
+          <div class="hbar-top">
+            <span style="color:#fca5a5;">🚫 Artists to Avoid (<span id="dis-seeds-count">0</span>)</span>
+            <span class="hint">Optional — suppresses these &amp; close clones</span>
+          </div>
+          <div id="dis-seeds-tray" class="artist-chip-cloud" style="margin-top:8px;min-height:36px;"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TRACK B: STREAMING APP IMPORTERS (MAC LANE & WINDOWS PC LANE) -->
+    <h3 style="margin:22px 0 12px;font-size:16px;">Option 2 · Connect Your Streaming History &amp; Playlists (Mac &amp; Windows PC Guides)</h3>
+    <section class="analytics-grid-3">
+      <!-- APPLE MUSIC CARD -->
+      <div class="analytics-card setup-source-card">
+        <div class="setup-source-hdr">
+          <span class="platform-btn apple-btn" style="font-size:13px;"> Apple Music</span>
+          <span class="fan-badge" id="badge-am-status">Not imported</span>
+        </div>
+
+        <div class="lane-guide-box mac-lane-box">
+          <div class="lane-guide-title">🍎 Mac Lane (1-Click — No XML Needed)</div>
+          <p class="hint">Reads your local macOS <code>Music.app</code> tracks, play counts, skips &amp; playlists directly. Click <b>Allow</b> when macOS asks for permission.</p>
+          <button id="btn-import-apple-local" class="btn-primary" style="width:100%;margin-top:8px;"> Import Local Mac Apple Music</button>
+        </div>
+
+        <div class="lane-guide-box pc-lane-box" style="margin-top:10px;">
+          <div class="lane-guide-title">🪟 Windows PC Lane (or Manual XML)</div>
+          <ol class="setup-steps-list">
+            <li>Open <b>Apple Music</b> (or <b>iTunes</b>) on your PC.</li>
+            <li>Click <b>☰ Menu (or File) → Library → Export Library…</b></li>
+            <li>Save <code>Library.xml</code> and drop it below:</li>
+          </ol>
+          <label class="upload-dropzone" id="drop-apple-xml">
+            <input type="file" id="file-apple-xml" accept=".xml,.zip" hidden />
+            <span>📂 Drop <b>Library.xml</b> here (or click to browse)</span>
+          </label>
+        </div>
+      </div>
+
+      <!-- SPOTIFY CARD -->
+      <div class="analytics-card setup-source-card">
+        <div class="setup-source-hdr">
+          <span class="platform-btn spotify-btn" style="font-size:13px;">🟢 Spotify</span>
+          <span class="fan-badge" id="badge-sp-status">Not imported</span>
+        </div>
+
+        <div class="lane-guide-box">
+          <div class="lane-guide-title">⚡ Instant Playlist Import (10 Seconds, Mac or PC)</div>
+          <p class="hint">Open any <b>Public</b> playlist in Spotify → click <b>••• → Share → Copy link to playlist</b> and paste below (repeat for 2–5 favorite playlists):</p>
+          <div style="display:flex;gap:6px;margin-top:8px;">
+            <input type="text" id="input-spotify-playlist" class="era-select" style="margin-top:0;flex:1;" placeholder="https://open.spotify.com/playlist/..." />
+            <button id="btn-import-sp-playlist" class="btn-secondary" style="white-space:nowrap;">+ Import</button>
+          </div>
+        </div>
+
+        <div class="lane-guide-box" style="margin-top:10px;">
+          <div class="lane-guide-title">📦 Full Streaming History (.zip or .json)</div>
+          <ol class="setup-steps-list">
+            <li>Go to <a href="https://www.spotify.com/account/privacy/" target="_blank" rel="noopener">spotify.com/account/privacy</a>.</li>
+            <li>Request <b>Account Data</b> (1–3 days) or <b>Extended Streaming History</b>.</li>
+            <li>Download the <code>.zip</code> from Spotify's email and drop it right here <b>(no need to unzip!)</b>:</li>
+          </ol>
+          <label class="upload-dropzone" id="drop-spotify">
+            <input type="file" id="file-spotify" accept=".zip,.json" multiple hidden />
+            <span>📂 Drop Spotify <b>.zip</b> or <b>.json</b> files here</span>
+          </label>
+        </div>
+      </div>
+
+      <!-- YOUTUBE MUSIC CARD -->
+      <div class="analytics-card setup-source-card">
+        <div class="setup-source-hdr">
+          <span class="platform-btn ytm-btn" style="font-size:13px;">▶ YouTube Music</span>
+          <span class="fan-badge" id="badge-yt-status">Not imported</span>
+        </div>
+
+        <div class="lane-guide-box">
+          <div class="lane-guide-title">📦 Google Takeout Import (Mac &amp; Windows PC)</div>
+          <ol class="setup-steps-list">
+            <li>Open <a href="https://takeout.google.com/" target="_blank" rel="noopener">takeout.google.com</a> and click <b>Deselect all</b>.</li>
+            <li>Scroll to the bottom and check <b>YouTube and YouTube Music</b>.</li>
+            <li>Click <b>All YouTube data included</b> → uncheck video uploads so <b>only <code>history</code> and <code>playlists</code></b> are checked (keeps the file tiny &amp; fast!).</li>
+            <li>Click <b>Next step → Create export</b>, then drop the downloaded <code>.zip</code> below <b>(no need to unzip!)</b>:</li>
+          </ol>
+          <label class="upload-dropzone" id="drop-youtube">
+            <input type="file" id="file-youtube" accept=".zip,.html,.json,.csv" multiple hidden />
+            <span>📂 Drop Google Takeout <b>.zip</b>, <b>watch-history</b>, or playlist <b>.csv</b></span>
+          </label>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ==================== TAB 6: INLINE USER GUIDE ==================== -->
+  <main id="tab-guide" class="tab-view">
+    <section class="crate-header">
+      <div>
+        <h2>📖 CrateEngine User Guide &amp; Methodology Reference</h2>
+        <p class="hint">Every control, keyboard shortcut, and mathematical weight — zero black boxes.</p>
+      </div>
+      <a href="/guide.html" target="_blank" rel="noopener" class="btn-secondary" style="text-decoration:none;">↗ Open Standalone Guide Tab</a>
+    </section>
+
+    <section class="guide-container">
+      <div class="guide-card">
+        <h3>1. Keyboard Shortcuts</h3>
+        <div class="guide-table-wrap" style="margin-top:10px;">
+          <table class="runs-table">
+            <thead>
+              <tr><th>Key</th><th>Control</th><th>Action</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><kbd>Space</kbd></td><td><b>▶ / ⏸</b></td><td>Play or Pause the active song</td></tr>
+              <tr><td><kbd>→</kbd> / <kbd>←</kbd></td><td><b>⏭ / ⏮</b></td><td>Next or Previous card in the crate</td></tr>
+              <tr><td><kbd>J</kbd></td><td><b>+25s 🎤</b></td><td>Jump forward +25 seconds past long intros</td></tr>
+              <tr><td><kbd>S</kbd></td><td><b>🔄 Swap</b></td><td><b>Zero-Penalty Track Swap:</b> hides current song (<code>vote = 0</code>) &amp; swaps in-place to another studio track by that artist</td></tr>
+              <tr><td><kbd>L</kbd></td><td><b>👍 Like</b></td><td>Saves artist to <b>Liked &amp; Crate</b>, trains lane seeds &amp; 24-D Sonic DNA, and advances</td></tr>
+              <tr><td><kbd>C</kbd></td><td><b>★ Star</b></td><td>Same as Like, plus adds a priority <b>★</b> star marker</td></tr>
+              <tr><td><kbd>X</kbd></td><td><b>👎 Pass</b></td><td>Applies general pass &amp; advances (or click <b>👎 ▾</b> to target one specific objection)</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="guide-card">
+        <h3>2. 3-Tier Feedback Attribution (Explicit vs. Incidental vs. General)</h3>
+        <ul class="guide-list" style="margin-top:10px;">
+          <li><b>Explicit Reasons (<code>1.80x</code> targeted / <code>0.0x</code> incidental):</b> Choosing a specific positive attribute via <b><code>👍 Like | +▾</code></b> or a specific objection via <b><code>👎 ▾</code></b> applies strong weight <i>strictly</i> to that characteristic while leaving all unrelated characteristics on that track at <b><code>0.0</code></b>. Disliking a vocalist touches <code>0</code> sonic traits; disliking <i>Too Pop / Commercial</i> never penalizes a track's high melody; liking only <i>Instrumentation / riffs</i> gives <code>0</code> credit to incidental harsh vocals or slow tempo.</li>
+          <li><b>General Likes &amp; General Passes (<code>0.55x</code> broad):</b> One-click <b>👍 Like</b>, <b>👎 Quick Pass</b>, or selecting <i>🔥 Overall sound</i> distributes moderate broader evidence across the acoustic traits the track exhibits.</li>
+          <li><b>Zero-Penalty <code>🔄 Swap Song</code>:</b> Permanently skips an unrepresentative intro, skit, live cut, or off-vibe track with <b><code>0%</code></b> penalty to the artist or your Analytics approval rates, loading their next best studio song in place.</li>
+          <li><b>Analytics-Only Listening Stopwatch:</b> Defaults to <b>Full Song</b> playback and logs seconds heard, % completed, playback source, and mode strictly for analytics—listening duration never alters rating weights.</li>
+        </ul>
+      </div>
+
+      <div class="guide-card">
+        <h3>3. Dynamic Sonic Lanes, Modes &amp; Beta Feedback Export</h3>
+        <ul class="guide-list" style="margin-top:10px;">
+          <li><b>Auto-Generated Sonic Lanes:</b> Clustered dynamically from your artists, playlist/session co-occurrence, and related-artist neighborhoods across 12 universal musical worlds (with automatic graph sub-splitting when your library specializes deeply in one broad genre). Rename any lane anytime under <b>My Taste &amp; Lanes</b>.</li>
+          <li><b>3-Way Approval Analytics:</b> Separates <b>Overall Approval Rate</b> (taste model accuracy), <b>Familiar Music Approval Rate</b> (preference prediction on known music), and <b>Unfamiliar Music Approval Rate</b> (discovery conversion), plus strict chronological Swap Rescue diagnostics.</li>
+          <li><b>Sharing Beta Diagnostics:</b> Click <b>⬇ Export Beta Feedback (.md)</b> in <b>📊 Analytics &amp; Lab</b> to export a compact, privacy-safe summary of aggregate engine &amp; UI metrics (no raw library songs or personal file paths).</li>
+        </ul>
+      </div>
+    </section>
+  </main>
+
+  <!-- ==================== STICKY AUDIO PREVIEW DECK ==================== -->
+  <footer class="player-bar" id="player-bar">
+    <div class="player-track">
+      <div id="yt-wrap" class="yt-mini-wrap hidden" title="YouTube Official Audio Stream">
+        <div id="yt-player-slot"></div>
+      </div>
+      <img id="player-art" src="" alt="" class="player-art hidden" />
+      <div class="player-meta">
+        <div id="player-title" class="player-title">Click any card to play full song (or choose timed clip mode)</div>
+        <div id="player-artist" class="player-artist">Shortcuts: Space (Play/Pause) · → (Next) · J (+25s Jump) · S (Swap Song) · L (Like) · X (Pass)</div>
+      </div>
+    </div>
+
+    <div class="player-center">
+      <div class="player-controls">
+        <button id="btn-prev" class="icon-btn" title="Previous (←)">⏮</button>
+        <button id="btn-play-pause" class="play-main-btn" title="Play / Pause (Space)">▶</button>
+        <button id="btn-next" class="icon-btn" title="Next (→)">⏭</button>
+        <button id="btn-jump25" class="jump-btn" title="Skip ahead +25 seconds past long intros (J)">+25s 🎤</button>
+        <select id="clip-mode-select" class="clip-mode-select" title="Choose full-song playback or timed clip mode">
+          <option value="full" selected>Full Song</option>
+          <option value="60_skip">1:00 · Skip Intro</option>
+          <option value="90_skip">1:30 · Skip Intro</option>
+          <option value="60_start">1:00 · From 0:00</option>
+          <option value="30_apple">0:30 · Fast Preview</option>
+        </select>
+        <label class="auto-advance-toggle" title="Auto-play next track when finished">
+          <input type="checkbox" id="chk-autoplay" checked />
+          <span>Auto</span>
+        </label>
+      </div>
+      <div class="progress-wrap">
+        <span id="time-cur">0:00</span>
+        <input type="range" id="seek-bar" min="0" max="60" step="0.2" value="0" />
+        <span id="time-dur">0:00</span>
+      </div>
+    </div>
+
+    <div class="player-right">
+      <div class="split-like-group">
+        <button id="deck-like" class="deck-vote-btn split-left" title="One-click Thumbs Up (L)">👍 Like</button>
+        <button id="deck-like-reasons" class="deck-vote-btn split-right" title="Optional: pick what attracted you">+▾</button>
+      </div>
+      <button id="deck-swap" class="deck-vote-btn" title="Swap Song — try another song by this artist with zero penalty (S)">🔄 Swap</button>
+      <button id="deck-crate" class="deck-vote-btn" title="Star to Crate (C)">★</button>
+      <button id="deck-pass" class="deck-vote-btn" title="Pass with reason dropdown — or press X for quick pass">👎 ▾</button>
+      <a id="deck-apple" href="#" class="platform-btn apple-btn disabled" title="Open in Apple Music"></a>
+      <a id="deck-spotify" href="#" target="_blank" rel="noopener" class="platform-btn spotify-btn disabled" title="Open in Spotify">Spotify</a>
+      <a id="deck-ytm" href="#" target="_blank" rel="noopener" class="platform-btn ytm-btn disabled" title="Open in YouTube Music">▶ YTM</a>
+    </div>
+
+    <audio id="audio-el" preload="none"></audio>
+  </footer>
+
+  <div id="dislike-menu" class="dislike-menu hidden" role="menu"></div>
+  <div id="like-menu" class="dislike-menu like-menu hidden" role="dialog"></div>
+
+  <!-- iPad / Home Wi-Fi QR & URL Modal -->
+  <div id="network-modal" class="network-modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="network-modal-card">
+      <div class="network-modal-head">
+        <div>
+          <h3>📱 Open CrateEngine on Your iPad, iPhone, or Home Wi-Fi</h3>
+          <p class="hint">Point your iPad/phone Camera at the QR code below, or open either address in any browser on your home network.</p>
+        </div>
+        <button id="btn-close-network" class="act-btn" title="Close">✕</button>
+      </div>
+      <div id="network-modal-body" class="network-modal-body">
+        <p class="hint">Loading home-network address…</p>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://www.youtube.com/iframe_api"></script>
+  <script src="/app.js?v=1"></script>
+</body>
+</html>

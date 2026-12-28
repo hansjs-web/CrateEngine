@@ -1,0 +1,23 @@
+# Ignore all personal listening databases, uploaded streaming archives, and exports
+data/*.db
+data/*.db-journal
+data/*.db-wal
+data/*.db-shm
+data/apple_music/
+data/spotify/
+data/youtube/
+data/uploads/
+data/manual_seeds.json
+exports/
+
+# Keep data/.gitkeep tracked
+!data/.gitkeep
+
+# Python / Virtualenvs / OS metadata
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.DS_Store
+Thumbs.db
+.env

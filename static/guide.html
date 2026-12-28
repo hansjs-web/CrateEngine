@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CrateEngine · User Guide &amp; System Reference</title>
+  <link rel="stylesheet" href="/styles.css?v=1" />
+</head>
+<body style="padding-bottom:48px;">
+  <div id="ambient-glow"></div>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-icon">◉</div>
+      <div>
+        <h1>CrateEngine <span class="badge-pro">User Guide &amp; Manual</span></h1>
+        <p class="brand-sub">Complete reference for onboarding, controls, shortcuts, and the 5-layer recommendation engine</p>
+      </div>
+    </div>
+    <a href="/" class="btn-primary" style="text-decoration:none;">← Back to CrateEngine</a>
+  </header>
+
+  <main class="tab-view active" style="max-width:1080px;">
+    <section class="guide-container">
+      <div class="guide-card">
+        <h2>1. Getting Started (Mac &amp; Windows PC)</h2>
+        <ul class="guide-list" style="margin-top:8px;">
+          <li><b>60-Second Artist Setup:</b> Open <b>➕ Setup &amp; Sources</b>, pick 5–15+ favorite artists across any genres (and optional artists to avoid), and click <b>🚀 Build My Taste Engine</b>. CrateEngine automatically clusters your picks into custom Sonic Lanes.</li>
+          <li><b>Apple Music:</b> On <b>Mac</b>, click <b> Import Local Mac Apple Music</b> (zero XML export needed—just click Allow on the macOS prompt). On <b>Windows PC</b>, open Apple Music or iTunes → <b>File / ☰ → Library → Export Library…</b> and drop <code>Library.xml</code> into the upload box.</li>
+          <li><b>Spotify:</b> Paste 1–5 public Spotify playlist links for instant 10-second setup, or drop your raw <code>.zip</code> archive from <code>spotify.com/account/privacy</code> (no unzipping required).</li>
+          <li><b>YouTube Music:</b> Export <i>YouTube and YouTube Music</i> (history + playlists only) from <code>takeout.google.com</code> and drop the <code>.zip</code> directly into the upload box.</li>
+        </ul>
+      </div>
+
+      <div class="guide-card">
+        <h2>2. Keyboard Shortcuts</h2>
+        <div class="guide-table-wrap" style="margin-top:8px;">
+          <table class="runs-table">
+            <thead>
+              <tr><th>Key</th><th>Button</th><th>What It Does</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><kbd>Space</kbd></td><td><b>▶ / ⏸</b></td><td>Play or Pause the active song</td></tr>
+              <tr><td><kbd>→</kbd> / <kbd>←</kbd></td><td><b>⏭ / ⏮</b></td><td>Next or Previous card in the crate</td></tr>
+              <tr><td><kbd>J</kbd></td><td><b>+25s 🎤</b></td><td>Jump ahead +25 seconds past long intros</td></tr>
+              <tr><td><kbd>S</kbd></td><td><b>🔄 Swap</b></td><td><b>Zero-Penalty Track Swap:</b> permanently skips current track &amp; swaps in-place to another studio song by that artist</td></tr>
+              <tr><td><kbd>L</kbd></td><td><b>👍 Like</b></td><td>Saves artist to <b>Liked &amp; Crate</b>, boosts similar artists &amp; 24-D Sonic DNA, and advances</td></tr>
+              <tr><td><kbd>C</kbd></td><td><b>★ Star</b></td><td>Same as Like, plus adds a priority <b>★</b> marker</td></tr>
+              <tr><td><kbd>X</kbd></td><td><b>👎 Pass</b></td><td>Applies a general pass &amp; advances (or click <b>👎 ▾</b> for a surgical objection)</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="guide-card">
+        <h2>3. 3-Tier Feedback Attribution &amp; Adaptive Weighting</h2>
+        <ul class="guide-list" style="margin-top:8px;">
+          <li><b>Explicit Reasons (<code>1.80x</code> targeted / <code>0.0x</code> incidental):</b> Specific positive attributes (<b><code>👍 Like | +▾</code></b>) or specific pass objections (<b><code>👎 ▾</code></b>) apply strong evidence <i>strictly</i> to the selected characteristic while giving <b><code>0.0</code></b> weight to unrelated characteristics on that track. Disliking a vocalist touches <code>0</code> sonic traits; liking only riffs/instrumentation gives <code>0</code> endorsement to incidental harsh vocals or slow tempo.</li>
+          <li><b>General Votes (<code>0.55x</code> broad):</b> One-click <b>👍 Like</b>, <b>👎 Quick Pass</b>, or selecting <i>🔥 Overall sound</i> distributes moderate broader evidence across exhibited acoustic traits and all 24 waveform dimensions.</li>
+          <li><b>Adaptive Counterbalance:</b> Traits balance the recency-weighted proportion of likes vs. dislikes rather than ratcheting to a ceiling, so newer contradicting likes naturally counterbalance older objections.</li>
+          <li><b>Analytics-Only Stopwatch:</b> Defaults to <b>Full Song</b> playback and logs seconds heard, % completed, source, and mode strictly for analytics—listening duration never alters rating weights.</li>
+        </ul>
+      </div>
+
+      <div class="guide-card">
+        <h2>4. Analytics Lab &amp; Sharing Beta Feedback</h2>
+        <ul class="guide-list" style="margin-top:8px;">
+          <li><b>3 Independent Approval Metrics:</b> Separates <b>Overall Approval Rate</b> (taste understanding), <b>Familiar Music Approval Rate</b> (preference prediction on known music), and <b>Unfamiliar Music Approval Rate</b> (discovery conversion).</li>
+          <li><b>Chronological Swap Rescue:</b> Counts an artist as rescued only when a positive rating occurs strictly <i>after</i> a neutral <code>🔄 Swap Song</code>.</li>
+          <li><b>⬇ Export Beta Feedback (.md):</b> Downloads a compact, privacy-safe summary of aggregate engine &amp; UI metrics (no personal song lists or file paths) to share with the developer.</li>
+        </ul>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
