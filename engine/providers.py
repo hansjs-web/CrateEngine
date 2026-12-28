@@ -3,11 +3,16 @@ import os
 import re
 import sqlite3
 import ssl
+import threading
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
+from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 
+from .db import connect
 from .normalize import clean_artist_display, normalize_artist_key, normalize_track_key
 
 USER_AGENT = "CrateEngine/2.0 (Cross-Platform Personal Music Discovery Studio)"
@@ -31,14 +36,69 @@ def _ssl_ctx():
     return ssl.create_default_context()
 
 
-def http_get_json(url: str, timeout: float = 8.0) -> dict:
+def http_get_json_checked(url: str, timeout: float = 8.0) -> tuple[dict, int]:
+    """Returns (data, HTTP status), so callers can tell "refused or offline" from "no results". Status 0 = no reply."""
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=timeout, context=_ssl_ctx()) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
-            return json.loads(raw)
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except urllib.error.HTTPError as exc:
+        return {}, exc.code
     except Exception:
-        return {}
+        return {}, 0
+    if not isinstance(data, dict):
+        return {}, 0
+    if data.get("error") and not data.get("data"):
+        return {}, 429  # Deezer reports "too many requests" inside a normal-looking reply
+    return data, 200
+
+
+def http_get_json(url: str, timeout: float = 8.0) -> dict:
+    return http_get_json_checked(url, timeout)[0]
+
+
+class RateLimiter:
+    """Allows `calls` per `per` seconds and pauses completely for `per` seconds after a refusal."""
+
+    def __init__(self, calls: int, per: float):
+        self.calls = calls
+        self.per = per
+        self._lock = threading.Lock()
+        self.reset()
+
+    def reset(self):
+        self._times = deque()
+        self._paused_until = 0.0
+
+    def try_acquire(self, reserve: int = 0) -> bool:
+        """`reserve` leaves that many calls free for more urgent requests."""
+        with self._lock:
+            now = time.monotonic()
+            while self._times and now - self._times[0] >= self.per:
+                self._times.popleft()
+            if now < self._paused_until or len(self._times) >= self.calls - reserve:
+                return False
+            self._times.append(now)
+            return True
+
+    def pause(self):
+        with self._lock:
+            self._paused_until = time.monotonic() + self.per
+
+
+# Apple documents about 20 searches a minute and answers 403 beyond that
+ITUNES_LIMITER = RateLimiter(calls=18, per=60.0)
+
+
+def itunes_search(term: str, limit: int, reserve: int = 0) -> tuple[list, bool]:
+    """Returns (songs, answered). answered is False when Apple refused or we are holding back."""
+    if not ITUNES_LIMITER.try_acquire(reserve):
+        return [], False
+    q = urllib.parse.quote(term)
+    data, status = http_get_json_checked(f"https://itunes.apple.com/search?term={q}&entity=song&limit={limit}")
+    if status in (403, 429):
+        ITUNES_LIMITER.pause()
+    return data.get("results") or [], status == 200
 
 
 def http_get_text(url: str, timeout: float = 10.0) -> str:
@@ -230,7 +290,31 @@ def deezer_fetch_related(deezer_id: int, limit: int = 30) -> list:
     return out
 
 
-def deezer_fetch_top_tracks(deezer_id: int, artist_name: str, limit: int = 10) -> list:
+# Deezer's genre numbers, named the way Apple names them so lanes treat both the same
+DEEZER_GENRES = {
+    2: "World", 12: "World", 16: "World", 81: "World",
+    65: "Regional Mexicano", 67: "Salsa", 71: "Latin", 75: "Brazilian", 122: "Reggaeton", 197: "Latin",
+    84: "Country", 85: "Alternative", 95: "Children's Music", 98: "Classical", 106: "Electronic", 113: "Dance",
+    116: "Hip-Hop/Rap", 129: "Jazz", 132: "Pop", 144: "Reggae", 152: "Rock", 153: "Blues", 165: "R&B/Soul",
+    169: "Soul/Funk", 173: "Soundtrack", 186: "Christian", 464: "Metal", 466: "Folk",
+}
+
+
+def deezer_fetch_albums(deezer_id: int) -> tuple[list, bool]:
+    data, status = http_get_json_checked(f"https://api.deezer.com/artist/{deezer_id}/albums?limit=40")
+    return data.get("data") or [], status == 200
+
+
+def deezer_genre_from_albums(albums: list) -> str:
+    """The genre most of the artist's own releases carry (compilations are often mislabeled)."""
+    counts = Counter(
+        DEEZER_GENRES[a.get("genre_id")] for a in albums
+        if a.get("genre_id") in DEEZER_GENRES and a.get("record_type") != "compile"
+    )
+    return counts.most_common(1)[0][0] if counts else ""
+
+
+def deezer_fetch_top_tracks(deezer_id: int, artist_name: str, limit: int = 10, albums: list | None = None) -> list:
     if not deezer_id:
         return []
     data = http_get_json(f"https://api.deezer.com/artist/{deezer_id}/top?limit={limit}")
@@ -238,9 +322,10 @@ def deezer_fetch_top_tracks(deezer_id: int, artist_name: str, limit: int = 10) -
     if not items:
         return []
 
-    alb_data = http_get_json(f"https://api.deezer.com/artist/{deezer_id}/albums?limit=40")
+    if albums is None:
+        albums, _ = deezer_fetch_albums(deezer_id)
     album_years = {}
-    for alb_item in alb_data.get("data") or []:
+    for alb_item in albums:
         aid = alb_item.get("id")
         rdate = (alb_item.get("release_date") or "")[:10]
         if aid and len(rdate) >= 4 and rdate[:4].isdigit():
@@ -298,13 +383,12 @@ def deezer_fetch_mp3_preview(artist_name: str, track_name: str) -> str:
 # ----------------------------------------------------------------------
 # APPLE iTUNES SEARCH PROVIDER
 # ----------------------------------------------------------------------
-def itunes_fetch_artist_tracks(artist_name: str, limit: int = 12) -> tuple[dict, list]:
+def itunes_fetch_artist_tracks(artist_name: str, limit: int = 12, reserve: int = 0) -> tuple[dict, list, bool]:
+    """Returns (artist details, tracks, whether Apple actually answered)."""
     target_key = normalize_artist_key(artist_name)
     if not target_key:
-        return {}, []
-    q = urllib.parse.quote(artist_name)
-    data = http_get_json(f"https://itunes.apple.com/search?term={q}&entity=song&limit={limit * 2}")
-    results = data.get("results") or []
+        return {}, [], True
+    results, answered = itunes_search(artist_name, limit * 2, reserve)
 
     artist_meta = {}
     tracks = []
@@ -353,15 +437,14 @@ def itunes_fetch_artist_tracks(artist_name: str, limit: int = 12) -> tuple[dict,
         if len(tracks) >= limit:
             break
 
-    return artist_meta, tracks
+    return artist_meta, tracks, answered
 
 
 def refresh_single_preview(artist_name: str, track_name: str) -> dict:
     q = urllib.parse.quote(f"{artist_name} {track_name}")
     ak = normalize_artist_key(artist_name)
 
-    it_data = http_get_json(f"https://itunes.apple.com/search?term={q}&entity=song&limit=6")
-    for r in it_data.get("results") or []:
+    for r in itunes_search(f"{artist_name} {track_name}", 6)[0]:
         if normalize_artist_key(r.get("artistName") or "") == ak and r.get("previewUrl"):
             return {
                 "preview_url": r["previewUrl"],
@@ -385,8 +468,20 @@ def refresh_single_preview(artist_name: str, track_name: str) -> dict:
 # ----------------------------------------------------------------------
 # CACHE-BACKED GRAPH EXPANDER & TRACK HYDRATOR
 # ----------------------------------------------------------------------
+def _run_all(worker, items: list, max_workers: int) -> list:
+    """Run every lookup and return the successful results, before anything touches the database."""
+    out = []
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        for fut in as_completed([pool.submit(worker, item) for item in items]):
+            try:
+                out.append(fut.result())
+            except Exception:
+                continue
+    return out
+
+
 def expand_seed_artists(db_path: str, seed_artists: list[tuple[str, str]], max_workers: int = 8) -> int:
-    conn = sqlite3.connect(db_path)
+    conn = connect(db_path)
     conn.row_factory = sqlite3.Row
 
     to_fetch = []
@@ -413,50 +508,48 @@ def expand_seed_artists(db_path: str, seed_artists: list[tuple[str, str]], max_w
         related = deezer_fetch_related(meta["deezer_id"], limit=32) if meta["deezer_id"] else []
         return akey, meta, related
 
+    conn.close()
+    results = _run_all(_worker, to_fetch, max_workers)
+
     ts = now_iso()
     fetched_count = 0
-    with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        futures = [pool.submit(_worker, item) for item in to_fetch]
-        for fut in as_completed(futures):
-            try:
-                akey, meta, related = fut.result()
-            except Exception:
-                continue
-            if not meta["deezer_id"]:
-                continue
-            fetched_count += 1
+    conn = connect(db_path)
+    for akey, meta, related in results:
+        if not meta["deezer_id"]:
+            continue
+        fetched_count += 1
+        conn.execute(
+            """
+            INSERT INTO external_artists (artist_key, display_name, deezer_id, nb_fan, picture_url, fetched_related, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(artist_key) DO UPDATE SET
+                deezer_id = CASE WHEN excluded.deezer_id > 0 THEN excluded.deezer_id ELSE external_artists.deezer_id END,
+                nb_fan = CASE WHEN excluded.nb_fan > 0 THEN excluded.nb_fan ELSE external_artists.nb_fan END,
+                picture_url = CASE WHEN excluded.picture_url != '' THEN excluded.picture_url ELSE external_artists.picture_url END,
+                fetched_related = CASE WHEN excluded.fetched_related > 0 THEN 1 ELSE external_artists.fetched_related END,
+                updated_at = excluded.updated_at
+            """,
+            (akey, meta["display_name"], meta["deezer_id"], meta["nb_fan"], meta["picture_url"], 1 if related else 0, ts),
+        )
+        for rel in related:
             conn.execute(
                 """
-                INSERT INTO external_artists (artist_key, display_name, deezer_id, nb_fan, picture_url, fetched_related, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO external_artists (artist_key, display_name, deezer_id, nb_fan, picture_url, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(artist_key) DO UPDATE SET
                     deezer_id = CASE WHEN excluded.deezer_id > 0 THEN excluded.deezer_id ELSE external_artists.deezer_id END,
                     nb_fan = CASE WHEN excluded.nb_fan > 0 THEN excluded.nb_fan ELSE external_artists.nb_fan END,
-                    picture_url = CASE WHEN excluded.picture_url != '' THEN excluded.picture_url ELSE external_artists.picture_url END,
-                    fetched_related = CASE WHEN excluded.fetched_related > 0 THEN 1 ELSE external_artists.fetched_related END,
-                    updated_at = excluded.updated_at
+                    picture_url = CASE WHEN excluded.picture_url != '' THEN excluded.picture_url ELSE external_artists.picture_url END
                 """,
-                (akey, meta["display_name"], meta["deezer_id"], meta["nb_fan"], meta["picture_url"], 1 if related else 0, ts),
+                (rel["artist_key"], rel["display_name"], rel["deezer_id"], rel["nb_fan"], rel["picture_url"], ts),
             )
-            for rel in related:
-                conn.execute(
-                    """
-                    INSERT INTO external_artists (artist_key, display_name, deezer_id, nb_fan, picture_url, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(artist_key) DO UPDATE SET
-                        deezer_id = CASE WHEN excluded.deezer_id > 0 THEN excluded.deezer_id ELSE external_artists.deezer_id END,
-                        nb_fan = CASE WHEN excluded.nb_fan > 0 THEN excluded.nb_fan ELSE external_artists.nb_fan END,
-                        picture_url = CASE WHEN excluded.picture_url != '' THEN excluded.picture_url ELSE external_artists.picture_url END
-                    """,
-                    (rel["artist_key"], rel["display_name"], rel["deezer_id"], rel["nb_fan"], rel["picture_url"], ts),
-                )
-                conn.execute(
-                    """
-                    INSERT OR REPLACE INTO external_relations (seed_artist_key, related_artist_key, rank_order, similarity, source)
-                    VALUES (?, ?, ?, ?, 'deezer')
-                    """,
-                    (akey, rel["artist_key"], rel["rank_order"], rel["similarity"]),
-                )
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO external_relations (seed_artist_key, related_artist_key, rank_order, similarity, source)
+                VALUES (?, ?, ?, ?, 'deezer')
+                """,
+                (akey, rel["artist_key"], rel["rank_order"], rel["similarity"]),
+            )
 
     conn.commit()
     conn.close()
@@ -464,29 +557,43 @@ def expand_seed_artists(db_path: str, seed_artists: list[tuple[str, str]], max_w
 
 
 def hydrate_candidate_tracks(db_path: str, candidates: list[tuple[str, str, int]], max_workers: int = 4) -> int:
-    conn = sqlite3.connect(db_path)
+    """Fetch songs and a genre for artists that lack them, including genres that an earlier refusal left blank."""
+    conn = connect(db_path)
     conn.row_factory = sqlite3.Row
 
     to_fetch = []
     for akey, disp, dz_id in candidates:
         row = conn.execute(
-            "SELECT fetched_tracks, deezer_id FROM external_artists WHERE artist_key = ?",
+            "SELECT fetched_tracks, deezer_id, itunes_genre, genre_checked FROM external_artists WHERE artist_key = ?",
             (akey,),
         ).fetchone()
-        if not row or not row["fetched_tracks"]:
-            effective_dz = dz_id or (row["deezer_id"] if row else 0)
-            to_fetch.append((akey, disp, effective_dz))
-
+        needs_tracks = not row or not row["fetched_tracks"]
+        needs_genre = not row or not (row["itunes_genre"] or row["genre_checked"])
+        if needs_tracks or needs_genre:
+            to_fetch.append((akey, disp, dz_id or (row["deezer_id"] if row else 0), needs_tracks))
+    conn.close()
     if not to_fetch:
-        conn.close()
         return 0
 
     def _worker(item):
-        akey, disp, dz_id = item
-        it_meta, it_tracks = itunes_fetch_artist_tracks(disp, limit=10)
-        dz_tracks = []
-        if sum(1 for t in it_tracks if t["preview_url"]) < 3 and dz_id:
-            dz_tracks = deezer_fetch_top_tracks(dz_id, disp, limit=8)
+        akey, disp, dz_id, needs_tracks = item
+        it_meta, it_tracks, apple_answered = {}, [], False
+        if needs_tracks:
+            it_meta, it_tracks, apple_answered = itunes_fetch_artist_tracks(disp, limit=10, reserve=4)
+        genre = it_meta.get("itunes_genre", "")
+        few_previews = needs_tracks and sum(1 for t in it_tracks if t["preview_url"]) < 3
+
+        dz_tracks, deezer_answered = [], False
+        if few_previews or not genre:
+            dz_id = dz_id or deezer_resolve_artist(disp).get("deezer_id", 0)
+            if dz_id:
+                albums, deezer_answered = deezer_fetch_albums(dz_id)
+                genre = genre or deezer_genre_from_albums(albums)
+                if few_previews:
+                    dz_tracks = deezer_fetch_top_tracks(dz_id, disp, limit=8, albums=albums)
+        if not needs_tracks and not genre:
+            it_meta, _, apple_answered = itunes_fetch_artist_tracks(disp, limit=10, reserve=4)
+            genre = it_meta.get("itunes_genre", "")
 
         merged = {}
         for t in it_tracks:
@@ -497,69 +604,77 @@ def hydrate_candidate_tracks(db_path: str, candidates: list[tuple[str, str, int]
                 merged[tid] = t
             elif not merged[tid]["preview_url"] and t["preview_url"]:
                 merged[tid]["preview_url"] = t["preview_url"]
-        return akey, disp, dz_id, it_meta, list(merged.values())
+        # Only stop asking about a blank genre once both services have really answered
+        genre_checked = 1 if genre or (apple_answered and deezer_answered) else 0
+        return akey, disp, dz_id, it_meta, genre, genre_checked, needs_tracks, list(merged.values())
+
+    results = _run_all(_worker, to_fetch, max_workers)
 
     ts = now_iso()
     hydrated = 0
-    with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        futures = [pool.submit(_worker, item) for item in to_fetch]
-        for fut in as_completed(futures):
-            try:
-                akey, disp, dz_id, it_meta, track_list = fut.result()
-            except Exception:
-                continue
-            if not track_list:
-                continue
-            hydrated += 1
+    conn = connect(db_path)
+    for akey, disp, dz_id, it_meta, genre, genre_checked, needs_tracks, track_list in results:
+        if not needs_tracks:
+            conn.execute(
+                "UPDATE external_artists SET itunes_genre = ?, genre_checked = ? WHERE artist_key = ?",
+                (genre, genre_checked, akey),
+            )
+            continue
+        if not track_list:
+            continue
+        hydrated += 1
+        conn.execute(
+            """
+            INSERT INTO external_artists (
+                artist_key, display_name, deezer_id, itunes_artist_id, itunes_genre, genre_checked, apple_artist_url, fetched_tracks, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+            ON CONFLICT(artist_key) DO UPDATE SET
+                deezer_id = CASE WHEN external_artists.deezer_id > 0 THEN external_artists.deezer_id ELSE excluded.deezer_id END,
+                itunes_artist_id = CASE WHEN excluded.itunes_artist_id > 0 THEN excluded.itunes_artist_id ELSE external_artists.itunes_artist_id END,
+                itunes_genre = CASE WHEN excluded.itunes_genre != '' THEN excluded.itunes_genre ELSE external_artists.itunes_genre END,
+                genre_checked = excluded.genre_checked,
+                apple_artist_url = CASE WHEN excluded.apple_artist_url != '' THEN excluded.apple_artist_url ELSE external_artists.apple_artist_url END,
+                fetched_tracks = 1,
+                updated_at = excluded.updated_at
+            """,
+            (
+                akey,
+                disp,
+                dz_id,
+                it_meta.get("itunes_artist_id", 0),
+                genre,
+                genre_checked,
+                it_meta.get("apple_artist_url", ""),
+                ts,
+            ),
+        )
+        for tr in track_list:
             conn.execute(
                 """
-                INSERT INTO external_artists (
-                    artist_key, display_name, deezer_id, itunes_artist_id, itunes_genre, apple_artist_url, fetched_tracks, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, 1, ?)
-                ON CONFLICT(artist_key) DO UPDATE SET
-                    itunes_artist_id = CASE WHEN excluded.itunes_artist_id > 0 THEN excluded.itunes_artist_id ELSE external_artists.itunes_artist_id END,
-                    itunes_genre = CASE WHEN excluded.itunes_genre != '' THEN excluded.itunes_genre ELSE external_artists.itunes_genre END,
-                    apple_artist_url = CASE WHEN excluded.apple_artist_url != '' THEN excluded.apple_artist_url ELSE external_artists.apple_artist_url END,
-                    fetched_tracks = 1,
-                    updated_at = excluded.updated_at
+                INSERT OR REPLACE INTO external_tracks (
+                    ext_track_id, artist_key, artist_name, track_key, track_name,
+                    album_name, release_date, release_year, duration_sec, rank_score,
+                    preview_url, artwork_url, apple_track_url, ytm_url, genre
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
                 (
-                    akey,
-                    disp,
-                    dz_id,
-                    it_meta.get("itunes_artist_id", 0),
-                    it_meta.get("itunes_genre", ""),
-                    it_meta.get("apple_artist_url", ""),
-                    ts,
+                    tr["ext_track_id"],
+                    tr["artist_key"],
+                    tr["artist_name"],
+                    tr["track_key"],
+                    tr["track_name"],
+                    tr["album_name"],
+                    tr["release_date"],
+                    tr["release_year"],
+                    tr["duration_sec"],
+                    tr["rank_score"],
+                    tr["preview_url"],
+                    tr["artwork_url"],
+                    tr["apple_track_url"],
+                    tr["ytm_url"],
+                    tr["genre"],
                 ),
             )
-            for tr in track_list:
-                conn.execute(
-                    """
-                    INSERT OR REPLACE INTO external_tracks (
-                        ext_track_id, artist_key, artist_name, track_key, track_name,
-                        album_name, release_date, release_year, duration_sec, rank_score,
-                        preview_url, artwork_url, apple_track_url, ytm_url, genre
-                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                    """,
-                    (
-                        tr["ext_track_id"],
-                        tr["artist_key"],
-                        tr["artist_name"],
-                        tr["track_key"],
-                        tr["track_name"],
-                        tr["album_name"],
-                        tr["release_date"],
-                        tr["release_year"],
-                        tr["duration_sec"],
-                        tr["rank_score"],
-                        tr["preview_url"],
-                        tr["artwork_url"],
-                        tr["apple_track_url"],
-                        tr["ytm_url"],
-                        tr["genre"],
-                    ),
-                )
 
     conn.commit()
     conn.close()
@@ -598,7 +713,7 @@ def resolve_youtube_embed(db_path: str, artist_name: str, track_name: str) -> di
     tkey = normalize_track_key(track_name)
     ext_id = f"{akey}::{tkey}"
 
-    conn = sqlite3.connect(db_path)
+    conn = connect(db_path)
     conn.row_factory = sqlite3.Row
     ensure_yt_columns(conn)
 
@@ -676,7 +791,7 @@ def resolve_youtube_embed(db_path: str, artist_name: str, track_name: str) -> di
     fallback_ids = [c[0] for c in candidates[1:]]
     ytm_direct = f"https://music.youtube.com/watch?v={primary_vid}"
 
-    conn = sqlite3.connect(db_path)
+    conn = connect(db_path)
     ensure_yt_columns(conn)
     conn.execute(
         """

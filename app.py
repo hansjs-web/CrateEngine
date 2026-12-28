@@ -7,11 +7,14 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
+import traceback
 import urllib.parse
 import webbrowser
 from collections import OrderedDict
 from datetime import datetime, timezone
+from http.cookies import CookieError, SimpleCookie
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 from engine.analytics import (
@@ -34,6 +37,7 @@ from engine.clusters import (
     infer_external_artist_lane,
     rename_sonic_lane,
 )
+from engine.db import connect
 from engine.ingest import build_taste_database, ensure_core_schema
 from engine.normalize import normalize_artist_key
 from engine.onboarding import (
@@ -59,6 +63,8 @@ from engine.recommender import (
     generate_recommendations,
     swap_artist_track,
 )
+from engine.wifi_access import WifiAccess
+from engine.youtube_playlists import resolve_video_titles
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "data")
@@ -68,7 +74,7 @@ STATIC_DIR = os.path.join(BASE_DIR, "static")
 
 def get_db():
     ensure_core_schema(DB_PATH)
-    conn = sqlite3.connect(DB_PATH)
+    conn = connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     ensure_lanes_schema(conn)
     ensure_feedback_columns(conn)
@@ -78,6 +84,7 @@ def get_db():
 
 
 def _rebuild_all() -> dict:
+    resolve_video_titles(DATA_DIR)
     stats = build_taste_database(DATA_DIR, DB_PATH)
     lanes_counts = assign_sonic_lanes(DB_PATH)
     invalidate_temporal_cache(DB_PATH)
@@ -324,7 +331,8 @@ def create_local_apple_music_playlist(playlist_name: str, tracks: list[dict]) ->
     }
 
 
-def get_network_info_payload(port: int = 8765) -> dict:
+def get_network_info_payload(port: int, code: str) -> dict:
+    """Addresses that open CrateEngine from another device. Each one carries the access code."""
     local_name = ""
     if sys.platform == "darwin":
         try:
@@ -336,7 +344,7 @@ def get_network_info_payload(port: int = 8765) -> dict:
     if not local_name:
         local_name = socket.gethostname().split(".")[0]
 
-    bonjour_url = f"http://{local_name}.local:{port}"
+    bonjour_url = f"http://{local_name}.local:{port}/?code={code}"
 
     lan_ips = []
     try:
@@ -367,10 +375,11 @@ def get_network_info_payload(port: int = 8765) -> dict:
         except Exception:
             pass
 
-    ip_urls = [f"http://{ip}:{port}" for ip in lan_ips]
+    ip_urls = [f"http://{ip}:{port}/?code={code}" for ip in lan_ips]
     recommended_url = ip_urls[0] if ip_urls else bonjour_url
 
     return {
+        "enabled": True,
         "port": port,
         "hostname": local_name,
         "bonjour_url": bonjour_url,
@@ -380,12 +389,65 @@ def get_network_info_payload(port: int = 8765) -> dict:
     }
 
 
+class BadRequest(Exception):
+    pass
+
+
 class DiscoveryRequestHandler(SimpleHTTPRequestHandler):
+    """Serves the app to this computer only."""
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=STATIC_DIR, **kwargs)
 
     def log_message(self, fmt, *args):
-        sys.stderr.write(f"[CrateEngine] {self.address_string()} - {fmt % args}\n")
+        line = re.sub(r"code=[^&\s\"]*", "code=***", fmt % args)
+        sys.stderr.write(f"[CrateEngine] {self.address_string()} - {line}\n")
+
+    def refusal(self) -> tuple[int, str] | None:
+        """(status, message) when this request must not be served."""
+        port = self.server.server_address[1]
+        if self.headers.get("Host") not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+            return 403, "Open CrateEngine at its own address on this computer."
+        return self._cross_site_refusal()
+
+    def _cross_site_refusal(self) -> tuple[int, str] | None:
+        """Other websites open in the same browser must not be able to act on the user's library."""
+        origin = self.headers.get("Origin")
+        if origin is not None and origin != f"http://{self.headers.get('Host')}":
+            return 403, "Requests from other websites are not allowed."
+        if self.path.startswith("/api/") and self.headers.get("Sec-Fetch-Site") in ("cross-site", "same-site"):
+            return 403, "Requests from other websites are not allowed."
+        return None
+
+    def _guarded(self, handle):
+        try:
+            refused = self.refusal()
+            if refused:
+                return self._send_json({"ok": False, "error": refused[1]}, refused[0])
+            return handle()
+        except (BrokenPipeError, ConnectionResetError):
+            return None  # the browser went away
+        except BadRequest as exc:
+            return self._send_json({"ok": False, "error": str(exc)}, 400)
+        except Exception:
+            traceback.print_exc()
+            return self._send_json({"ok": False, "error": "CrateEngine hit an unexpected error. Details are in its window."}, 500)
+
+    def do_GET(self):
+        return self._guarded(self._handle_get)
+
+    def do_POST(self):
+        return self._guarded(self._handle_post)
+
+    def do_HEAD(self):
+        return self._guarded(super().do_HEAD)
+
+    def _int_param(self, qs: dict, name: str, default: int) -> int:
+        raw = qs.get(name, [str(default)])[0]
+        try:
+            return int(raw)
+        except ValueError:
+            raise BadRequest(f"'{name}' must be a whole number.") from None
 
     def _send_json(self, payload: dict, status: int = 200):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -404,9 +466,18 @@ class DiscoveryRequestHandler(SimpleHTTPRequestHandler):
         raw = self._read_raw_body()
         if not raw:
             return {}
-        return json.loads(raw.decode("utf-8", errors="replace"))
+        try:
+            body = json.loads(raw.decode("utf-8", errors="replace"))
+        except ValueError:
+            raise BadRequest("The request wasn't valid JSON.") from None
+        if not isinstance(body, dict):
+            raise BadRequest("The request wasn't in the expected form.")
+        return body
 
-    def do_GET(self):
+    def _wifi_info(self) -> dict:
+        return WIFI.info()
+
+    def _handle_get(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         qs = urllib.parse.parse_qs(parsed.query)
@@ -422,8 +493,7 @@ class DiscoveryRequestHandler(SimpleHTTPRequestHandler):
             return self._send_json({"results": catalog_search_artists(q, limit=10)})
 
         if path == "/api/network_info":
-            port = self.server.server_address[1]
-            return self._send_json(get_network_info_payload(port))
+            return self._send_json(self._wifi_info())
 
         if path == "/api/analytics":
             return self._send_json(build_analytics_payload(DATA_DIR, DB_PATH))
@@ -444,11 +514,11 @@ class DiscoveryRequestHandler(SimpleHTTPRequestHandler):
             lane = (qs.get("lane", ["all"])[0]).strip()
             raw_seeds = (qs.get("seeds", [""])[0]).strip()
             seeds = [s.strip() for s in raw_seeds.split(",") if s.strip()] if raw_seeds else None
-            obscurity = int(qs.get("obscurity", ["55"])[0])
-            momentum = int(qs.get("momentum", ["55"])[0])
+            obscurity = self._int_param(qs, "obscurity", 55)
+            momentum = self._int_param(qs, "momentum", 55)
             era = (qs.get("era", ["any"])[0]).strip()
             vocal = (qs.get("vocal", ["any"])[0]).strip()
-            limit = min(40, max(6, int(qs.get("limit", ["24"])[0])))
+            limit = min(40, max(6, self._int_param(qs, "limit", 24)))
             refresh_str = qs.get("refresh", [""])[0]
             refresh_tok = int(refresh_str) if refresh_str.isdigit() else None
 
@@ -521,10 +591,18 @@ class DiscoveryRequestHandler(SimpleHTTPRequestHandler):
 
         return super().do_GET()
 
-    def do_POST(self):
+    def _handle_post(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         qs = urllib.parse.parse_qs(parsed.query)
+
+        if path == "/api/wifi_access":
+            body = self._read_json_body()
+            try:
+                WIFI.switch(enabled=body.get("enabled") is True, new_code=body.get("new_code") is True)
+            except OSError as exc:
+                return self._send_json({"ok": False, "error": f"Could not turn on iPad access: {exc}"}, 500)
+            return self._send_json(self._wifi_info())
 
         # -------------------- ONBOARDING & IMPORTERS --------------------
         if path == "/api/onboarding/manual_seeds":
@@ -733,24 +811,151 @@ class DiscoveryRequestHandler(SimpleHTTPRequestHandler):
         return self._send_json({"error": "Not found"}, 404)
 
 
+WIFI_COOKIE = "crate_access"
+PAIRING_HELP_HTML = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Pair this device</title></head>
+<body style="font-family:system-ui;background:#0b0d12;color:#e2e8f0;padding:12vh 24px;text-align:center">
+<h1>Pair this device</h1><p>On the computer running CrateEngine, click <b>iPad / Wi-Fi</b> and scan the QR code.</p>
+</body></html>"""
+
+
+class WifiRequestHandler(DiscoveryRequestHandler):
+    """Serves the app to other devices, but only ones that present the access code."""
+
+    _just_paired = False
+
+    def refusal(self) -> tuple[int, str] | None:
+        access = self.server.gateway.access
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        if self.path == "/apple-touch-icon.png":
+            return None  # iOS fetches the Home Screen icon without the device's cookie
+        if access.matches(query.get("code", [""])[0]):
+            self._just_paired = True
+        elif not access.matches(self._cookie_code()):
+            return 401, "This device isn't paired. Scan the QR code on the computer again."
+        if self.path.startswith("/api/wifi_access"):
+            return 403, "iPad access can only be changed on the computer."
+        return self._cross_site_refusal()
+
+    def _cookie_code(self) -> str:
+        try:
+            morsel = SimpleCookie(self.headers.get("Cookie") or "").get(WIFI_COOKIE)
+        except CookieError:
+            return ""
+        return morsel.value if morsel else ""
+
+    def _guarded(self, handle):
+        if self.command == "GET" and not self.path.startswith("/api/") and self.refusal():
+            return self._send_pairing_help()
+        return super()._guarded(handle)
+
+    def _send_pairing_help(self):
+        body = PAIRING_HELP_HTML.encode("utf-8")
+        self.send_response(401)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def end_headers(self):
+        if self._just_paired:
+            self.send_header(
+                "Set-Cookie",
+                f"{WIFI_COOKIE}={self.server.gateway.access.code}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict",
+            )
+        self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+        super().end_headers()
+
+    def _wifi_info(self) -> dict:
+        return {"enabled": True, "paired_device": True}
+
+
+class WifiGateway:
+    """The second, separate door for iPads and phones. It doesn't exist until the user switches it on."""
+
+    def __init__(self, port: int, bind_host: str = "0.0.0.0"):
+        self.port = port
+        self.bind_host = bind_host
+        self._server = None
+        self._access = None
+        self._lock = threading.Lock()
+
+    @property
+    def access(self) -> WifiAccess:
+        if self._access is None:
+            os.makedirs(DATA_DIR, exist_ok=True)
+            self._access = WifiAccess(os.path.join(DATA_DIR, "wifi_access.json"))
+        return self._access
+
+    @property
+    def port_in_use(self) -> int | None:
+        return self._server.server_address[1] if self._server else None
+
+    def info(self) -> dict:
+        port = self.port_in_use
+        return get_network_info_payload(port, self.access.code) if port else {"enabled": False}
+
+    def switch(self, enabled: bool, new_code: bool = False):
+        with self._lock:
+            if new_code:
+                self.access.new_code()
+            if enabled:
+                self._start()
+            else:
+                self._stop()
+            self.access.enabled = enabled
+            self.access.save()
+
+    def start_if_enabled(self):
+        with self._lock:
+            if self.access.enabled and self.access.code:
+                self._start()
+
+    def stop(self):
+        with self._lock:
+            self._stop()
+
+    def _start(self):
+        if self._server:
+            return
+        server = ThreadingHTTPServer((self.bind_host, self.port), WifiRequestHandler)
+        server.gateway = self
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self._server = server
+
+    def _stop(self):
+        if self._server:
+            self._server.shutdown()
+            self._server.server_close()
+            self._server = None
+
+
+PORT = int(os.environ.get("PORT", "8765"))
+WIFI = WifiGateway(port=PORT + 1)
+
+
+def make_local_server(port: int) -> ThreadingHTTPServer:
+    return ThreadingHTTPServer(("127.0.0.1", port), DiscoveryRequestHandler)
+
+
 def main():
     ensure_core_schema(DB_PATH)
-    port = int(os.environ.get("PORT", "8765"))
-    host = os.environ.get("HOST", "0.0.0.0")
-    server = ThreadingHTTPServer((host, port), DiscoveryRequestHandler)
-    local_url = f"http://127.0.0.1:{port}"
-    net_info = get_network_info_payload(port)
+    server = make_local_server(PORT)
+    local_url = f"http://127.0.0.1:{PORT}"
+    try:
+        WIFI.start_if_enabled()
+    except OSError as exc:
+        print(f"  ! iPad / Wi-Fi access could not start: {exc}")
     print("\n◉ CrateEngine — Personal Music Recommendation & Sonic DNA Studio")
     print(f"  • On this computer:    {local_url}")
-    print(f"  • iPad / Home Wi-Fi:   {net_info['bonjour_url']}")
-    for u in net_info["ip_urls"]:
-        print(f"  • Direct LAN IP URL:   {u}")
+    print(f"  • iPad / Home Wi-Fi:   {'on' if WIFI.port_in_use else 'off'} (change it with the iPad / Wi-Fi button in the app)")
     if "--no-open" not in sys.argv:
         webbrowser.open(local_url)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nShutting down CrateEngine.")
+        WIFI.stop()
         server.server_close()
 
 

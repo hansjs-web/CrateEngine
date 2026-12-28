@@ -2,6 +2,7 @@ import json
 import sqlite3
 from collections import Counter, defaultdict
 
+from .db import connect
 from .providers import expand_seed_artists, hydrate_candidate_tracks
 
 LANES_SCHEMA_SQL = """
@@ -132,7 +133,7 @@ def _match_world_id(genre_str: str) -> str:
 
 
 def get_sonic_lanes(db_path: str) -> list[dict]:
-    conn = sqlite3.connect(db_path)
+    conn = connect(db_path)
     conn.row_factory = sqlite3.Row
     ensure_lanes_schema(conn)
     rows = conn.execute("SELECT * FROM sonic_lanes ORDER BY sort_order ASC, lane_id ASC").fetchall()
@@ -159,7 +160,7 @@ def rename_sonic_lane(db_path: str, lane_id: str, new_name: str) -> bool:
     clean = (new_name or "").strip()[:64]
     if not lane_id or not clean:
         return False
-    conn = sqlite3.connect(db_path)
+    conn = connect(db_path)
     ensure_lanes_schema(conn)
     conn.execute(
         "UPDATE sonic_lanes SET name = ?, user_renamed = 1 WHERE lane_id = ?",
@@ -173,7 +174,7 @@ def rename_sonic_lane(db_path: str, lane_id: str, new_name: str) -> bool:
 def build_anchor_map(db_path: str | None = None, conn: sqlite3.Connection | None = None) -> dict[str, str]:
     close_after = False
     if conn is None and db_path:
-        conn = sqlite3.connect(db_path)
+        conn = connect(db_path)
         conn.row_factory = sqlite3.Row
         close_after = True
     if conn is None:
@@ -281,7 +282,7 @@ def assign_sonic_lanes(db_path: str) -> dict:
     Dynamically discover and assign 3-7 custom Sonic Lanes tailored to THIS user's musical taste,
     across any genres on Earth (Hip-Hop, Country, Indie, Electronic, Pop, Jazz, Latin, Rock, Metal, etc.).
     """
-    conn = sqlite3.connect(db_path)
+    conn = connect(db_path)
     conn.row_factory = sqlite3.Row
     ensure_lanes_schema(conn)
 
@@ -317,7 +318,7 @@ def assign_sonic_lanes(db_path: str) -> dict:
         except Exception:
             pass
 
-    conn = sqlite3.connect(db_path)
+    conn = connect(db_path)
     conn.row_factory = sqlite3.Row
 
     ext_genres = {

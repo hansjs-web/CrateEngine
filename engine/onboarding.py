@@ -3,14 +3,15 @@ import io
 import json
 import os
 import plistlib
-import sqlite3
 import subprocess
 import sys
 import zipfile
 from datetime import datetime, timezone
 
+from .db import connect
 from .normalize import clean_artist_display, is_non_music_apple_item, normalize_artist_key
 from .providers import fetch_public_spotify_playlist
+from .youtube_playlists import parse_playlist_csv
 
 # Curated multi-genre starter suggestions for rapid 60-second onboarding across ALL musical worlds
 STARTER_GENRE_SUGGESTIONS = [
@@ -117,7 +118,7 @@ def get_onboarding_status(data_dir: str, db_path: str) -> dict:
     db_tracks = 0
     if os.path.exists(db_path):
         try:
-            conn = sqlite3.connect(db_path)
+            conn = connect(db_path)
             db_artists = conn.execute("SELECT COUNT(*) FROM artists WHERE is_rejected = 0").fetchone()[0]
             db_tracks = conn.execute("SELECT COUNT(*) FROM tracks").fetchone()[0]
             conn.close()
@@ -406,7 +407,7 @@ def import_spotify_bytes(filename: str, raw_bytes: bytes, data_dir: str) -> dict
 
     sp_dir = os.path.join(data_dir, "spotify")
     os.makedirs(sp_dir, exist_ok=True)
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
 
     if stream_rows:
         out_path = os.path.join(sp_dir, f"Streaming_History_Audio_import_{stamp}.json")
@@ -422,6 +423,9 @@ def import_spotify_bytes(filename: str, raw_bytes: bytes, data_dir: str) -> dict
                     existing = json.load(fh)
             except Exception:
                 existing = []
+        # A newer copy of a playlist replaces the older one; playlists added by link keep their own ID
+        names = {p["name"] for p in playlists}
+        existing = [p for p in existing if p.get("playlist_id") or p.get("name") not in names]
         existing.extend(playlists)
         with open(pub_path, "w", encoding="utf-8") as fh:
             json.dump(existing, fh, ensure_ascii=False)
@@ -489,7 +493,7 @@ def import_youtube_bytes(filename: str, raw_bytes: bytes, data_dir: str) -> dict
             with open(os.path.join(yt_hist_dir, "watch-history.json"), "wb") as fh:
                 fh.write(content)
             saved_hist += 1
-        elif low.endswith(".csv") and "subscriptions" not in low:
+        elif low.endswith(".csv") and parse_playlist_csv(content.decode("utf-8", errors="replace")):
             safe_csv = "".join(c if c.isalnum() or c in " -_." else "_" for c in base)
             with open(os.path.join(yt_pl_dir, safe_csv), "wb") as fh:
                 fh.write(content)

@@ -1,6 +1,6 @@
 # ◉ CrateEngine
 
-**CrateEngine** is a local, privacy-first, multi-platform music recommendation studio and 24-D audio waveform analyzer for **macOS** and **Windows PC** (with instant home Wi-Fi browser access for **iPad** and **iPhone**).
+**CrateEngine** is a local, privacy-first, multi-platform music recommendation studio and 24-D audio waveform analyzer for **macOS** and **Windows PC** (with optional home Wi-Fi access for **iPad** and **iPhone**).
 
 Instead of trapping your musical taste inside one streaming subscription's black-box algorithm, CrateEngine unifies your favorite artists and listening history across **Apple Music**, **Spotify**, and **YouTube Music**, clusters your taste dynamically into custom **Sonic Lanes** across *any* genre of music, and analyzes actual 30-second audio waveforms (STFT Harmonic-Percussive Separation) on your own machine.
 
@@ -61,7 +61,7 @@ You do **not** need to wait on streaming exports to use CrateEngine—start with
 4. Click **Next step → Create export**, download the `.zip` when ready, and **drag the `.zip` directly into CrateEngine**.
 
 ### 3. Using CrateEngine on Your iPad or iPhone (Home Wi-Fi)
-While CrateEngine is running on your Mac or PC, click **`📱 iPad / Wi-Fi`** in the top-right bar and scan the QR code with your iPad/iPhone camera. In Safari, tap **Share → Add to Home Screen** for a full-screen touch app synced live to your computer.
+CrateEngine is private to your computer until you say otherwise. While it is running on your Mac or PC, click **`📱 iPad / Wi-Fi`** in the top-right bar, choose **Turn on iPad access**, and scan the QR code with your iPad/iPhone camera. The code pairs that device, so you only scan once. **New code** signs every device out, and **Turn off access** closes the door completely. *(Windows may ask you to allow Python through the firewall the first time.)* In Safari, tap **Share → Add to Home Screen** for a full-screen touch app synced live to your computer.
 
 ---
 
@@ -74,3 +74,13 @@ After rating 20+ songs, open **`📊 Analytics & Lab`** and click **`⬇ Export 
 ## 🔒 Privacy
 
 100% of your database (`data/taste.db`), imported archives (`data/`), and audio waveform vectors stay locally on your computer and are ignored by `.gitignore` so personal listening data is never committed to Git.
+
+To find music, CrateEngine sends artist names, song titles, and YouTube video IDs to Deezer, Apple, and YouTube. It never sends your play counts, ratings, or imported files.
+
+iPad access is for a home network you trust: devices need your access code, but the connection itself is not encrypted.
+
+---
+
+## 🛠 Running the Tests
+
+`./.venv/bin/python -m unittest` (Windows: `.venv\Scripts\python -m unittest`)

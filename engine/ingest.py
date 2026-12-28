@@ -1,13 +1,12 @@
-import csv
 import glob
 import html as html_lib
 import json
 import math
 import os
 import re
-import sqlite3
 from collections import Counter, defaultdict
 
+from .db import connect
 from .normalize import (
     clean_artist_display,
     is_non_music_apple_item,
@@ -15,6 +14,8 @@ from .normalize import (
     normalize_track_key,
 )
 from .onboarding import load_manual_seeds
+from .recency import recent_cutoff
+from .youtube_playlists import load_playlists, load_video_titles, song_from_video
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS artists (
@@ -97,6 +98,7 @@ CREATE TABLE IF NOT EXISTS external_artists (
     picture_url TEXT DEFAULT '',
     itunes_artist_id INTEGER DEFAULT 0,
     itunes_genre TEXT DEFAULT '',
+    genre_checked INTEGER DEFAULT 0,
     apple_artist_url TEXT DEFAULT '',
     mb_tags TEXT DEFAULT '',
     country TEXT DEFAULT '',
@@ -170,21 +172,57 @@ def add_cooccurrence_pair(cooc: dict, a: str, b: str, w: float):
 
 def ensure_core_schema(db_path: str):
     os.makedirs(os.path.dirname(db_path), exist_ok=True)
-    conn = sqlite3.connect(db_path)
+    conn = connect(db_path)
     conn.executescript(SCHEMA_SQL)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(external_artists)")}
+    if "genre_checked" not in cols:
+        conn.execute("ALTER TABLE external_artists ADD COLUMN genre_checked INTEGER DEFAULT 0")
     conn.commit()
     conn.close()
+
+
+def load_spotify_events(data_dir: str) -> list[dict]:
+    """
+    Every imported Spotify play, counted once. Exports overlap (the same file dropped in twice, a newer export,
+    or the quick and full versions of the same history), so a play found in several files counts as often as it
+    appears in the single file that has it most.
+    """
+    files = []
+    for path in sorted(glob.glob(os.path.join(data_dir, "spotify", "Streaming_History_Audio_*.json"))):
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                files.append([r for r in json.load(fh) if isinstance(r, dict)])
+        except Exception:
+            continue
+    # Full exports first: their rows carry album names and links that quick exports lack
+    files.sort(key=lambda rows: not (rows and "platform" in rows[0]))
+
+    def identity(r):
+        song = (r.get("master_metadata_album_artist_name"), r.get("master_metadata_track_name"))
+        ms = r.get("ms_played")
+        # Saved songs (not real plays) are stamped with their import time, so the time can't identify them
+        is_saved_song = ms == 180000 and "spotify_track_uri" in r and "platform" not in r
+        return ("saved", *song) if is_saved_song else ((r.get("ts") or "")[:16], ms, *song)
+
+    counted = Counter()
+    events = []
+    for rows in files:
+        in_this_file = Counter()
+        for r in rows:
+            key = identity(r)
+            in_this_file[key] += 1
+            if in_this_file[key] > counted[key]:
+                counted[key] += 1
+                events.append(r)
+    return events
 
 
 def build_taste_database(data_dir: str, db_path: str) -> dict:
     """Ingest Manual Onboarding Seeds, Apple Music, Spotify, and YouTube Music into SQLite taste.db."""
     os.makedirs(data_dir, exist_ok=True)
-    conn = sqlite3.connect(db_path)
-    conn.executescript(SCHEMA_SQL)
-
-    conn.execute("DELETE FROM artists")
-    conn.execute("DELETE FROM tracks")
-    conn.execute("DELETE FROM cooccurrence")
+    ensure_core_schema(db_path)
+    recent_since = recent_cutoff()
+    seed_artist_rows = []
 
     artist_names = defaultdict(Counter)
     artist_genres = defaultdict(Counter)
@@ -261,15 +299,8 @@ def build_taste_database(data_dir: str, db_path: str) -> dict:
         a_rec["manual_boost"] = max(22.0, 32.0 - idx * 0.4)
         a_rec["sp_recent_plays"] += 18
         if fav.get("deezer_id") or fav.get("picture_url"):
-            conn.execute(
-                """
-                INSERT INTO external_artists (artist_key, display_name, deezer_id, nb_fan, picture_url, updated_at)
-                VALUES (?, ?, ?, ?, ?, 'manual')
-                ON CONFLICT(artist_key) DO UPDATE SET
-                    deezer_id = CASE WHEN excluded.deezer_id > 0 THEN excluded.deezer_id ELSE external_artists.deezer_id END,
-                    picture_url = CASE WHEN excluded.picture_url != '' THEN excluded.picture_url ELSE external_artists.picture_url END
-                """,
-                (ak, disp, int(fav.get("deezer_id") or 0), int(fav.get("nb_fan") or 0), fav.get("picture_url") or ""),
+            seed_artist_rows.append(
+                (ak, disp, int(fav.get("deezer_id") or 0), int(fav.get("nb_fan") or 0), fav.get("picture_url") or "")
             )
 
     for dis in manual.get("disliked") or []:
@@ -321,7 +352,7 @@ def build_taste_database(data_dir: str, db_path: str) -> dict:
 
             last_played = (item.get("last_played_date") or "")[:10]
             added_date = (item.get("added_date") or "")[:10]
-            if last_played[:4] in ("2024", "2025", "2026"):
+            if last_played >= recent_since:
                 a_rec["am_recent_plays"] += max(1, min(plays, 25))
 
             tid = f"{akey}::{tkey}"
@@ -363,14 +394,7 @@ def build_taste_database(data_dir: str, db_path: str) -> dict:
     # ------------------------------------------------------------------
     # 2. SPOTIFY STREAMING HISTORY & PUBLIC PLAYLISTS INGESTION
     # ------------------------------------------------------------------
-    sp_files = sorted(glob.glob(os.path.join(data_dir, "spotify", "Streaming_History_Audio_*.json")))
-    sp_events = []
-    for fpath in sp_files:
-        try:
-            with open(fpath, "r", encoding="utf-8") as fh:
-                sp_events.extend(json.load(fh))
-        except Exception:
-            continue
+    sp_events = load_spotify_events(data_dir)
 
     sp_events.sort(key=lambda r: r.get("ts") or "")
     prev_sp_artist = ""
@@ -391,7 +415,6 @@ def build_taste_database(data_dir: str, db_path: str) -> dict:
         ms = int(row.get("ms_played") or 0)
         ts = row.get("ts") or ""
         day = ts[:10]
-        yr = ts[:4]
         reason_end = row.get("reason_end") or ""
         skipped_flag = bool(row.get("skipped"))
 
@@ -419,7 +442,7 @@ def build_taste_database(data_dir: str, db_path: str) -> dict:
             t_rec["sp_plays"] += 1
             if day:
                 a_rec["sp_days"].add(day)
-            if yr in ("2024", "2025", "2026"):
+            if day >= recent_since:
                 a_rec["sp_recent_plays"] += 1
             touch_dates(a_rec, t_rec, day)
 
@@ -447,7 +470,12 @@ def build_taste_database(data_dir: str, db_path: str) -> dict:
                 sp_pls = json.load(fh)
         except Exception:
             sp_pls = []
+        seen_playlists = set()
         for pl in sp_pls:
+            signature = json.dumps([pl.get("name"), pl.get("tracks")], sort_keys=True)
+            if signature in seen_playlists:
+                continue
+            seen_playlists.add(signature)
             pl_artists = []
             for tr in pl.get("tracks") or []:
                 raw_artist = clean_artist_display(tr.get("artist") or "")
@@ -483,41 +511,46 @@ def build_taste_database(data_dir: str, db_path: str) -> dict:
     # ------------------------------------------------------------------
     # 3. YOUTUBE PLAYLIST CSVs INGESTION
     # ------------------------------------------------------------------
-    yt_pl_files = sorted(glob.glob(os.path.join(data_dir, "youtube", "playlists", "*.csv")))
+    video_titles = load_video_titles(data_dir)
+    artists_before_playlists = set(artists.keys())
     yt_pl_ingested = 0
-    for pl_file in yt_pl_files:
+    yt_pl_videos = 0
+    yt_pl_pending = 0
+    for playlist in load_playlists(data_dir):
         pl_artists = []
-        with open(pl_file, "r", encoding="utf-8", errors="replace") as fh:
-            reader = csv.DictReader(fh)
-            for row in reader:
-                raw_artist = clean_artist_display(row.get("Artist") or "")
-                raw_song = (row.get("Song") or row.get("Playlist video creation timestamp") and "" or "").strip()
-                channel = (row.get("Channel") or "").strip()
-                if not raw_artist and channel.endswith(" - Topic"):
-                    raw_artist = clean_artist_display(channel)
-                    raw_song = (row.get("Raw Video Title") or "").strip()
-                if not raw_artist or not raw_song:
-                    continue
-                akey = normalize_artist_key(raw_artist)
-                tkey = normalize_track_key(raw_song)
-                if not akey or not tkey:
-                    continue
+        for row in playlist:
+            yt_pl_videos += 1
+            raw_artist, raw_song = clean_artist_display(row["artist"]), row["song"]
+            if not raw_artist and row["channel"].endswith(" - Topic"):
+                raw_artist, raw_song = clean_artist_display(row["channel"]), row["title"]
+            if not raw_artist and row["video_id"]:
+                info = video_titles.get(row["video_id"])
+                if info is None:
+                    yt_pl_pending += 1
+                elif info:
+                    raw_artist, raw_song = song_from_video(info["title"], info["channel"], artists_before_playlists)
+            if not raw_artist or not raw_song:
+                continue
+            akey = normalize_artist_key(raw_artist)
+            tkey = normalize_track_key(raw_song)
+            if not akey or not tkey:
+                continue
 
-                yt_pl_ingested += 1
-                artist_names[akey][raw_artist] += 1
-                artists[akey]["yt_playlist_hits"] += 1
-                pl_artists.append(akey)
+            yt_pl_ingested += 1
+            artist_names[akey][raw_artist] += 1
+            artists[akey]["yt_playlist_hits"] += 1
+            pl_artists.append(akey)
 
-                tid = f"{akey}::{tkey}"
-                t_rec = tracks[tid]
-                t_rec["artist_key"] = akey
-                t_rec["track_key"] = tkey
-                t_rec["artist_name"] = t_rec["artist_name"] or raw_artist
-                t_rec["track_name"] = t_rec["track_name"] or raw_song
-                t_rec["yt_playlist_hits"] += 1
-                vid = (row.get("Video ID") or "").strip()
-                if vid and not t_rec["yt_video_id"]:
-                    t_rec["yt_video_id"] = vid
+            tid = f"{akey}::{tkey}"
+            t_rec = tracks[tid]
+            t_rec["artist_key"] = akey
+            t_rec["track_key"] = tkey
+            t_rec["artist_name"] = t_rec["artist_name"] or raw_artist
+            t_rec["track_name"] = t_rec["track_name"] or raw_song
+            t_rec["yt_playlist_hits"] += 1
+            vid = row["video_id"]
+            if vid and not t_rec["yt_video_id"]:
+                t_rec["yt_video_id"] = vid
 
         uniq_a = list(dict.fromkeys(pl_artists))
         if 2 <= len(uniq_a) <= 100:
@@ -567,7 +600,7 @@ def build_taste_database(data_dir: str, db_path: str) -> dict:
             iso_day = (entry.get("time") or "")[:10]
             a_rec = artists[ak]
             a_rec["yt_plays"] += 1
-            if iso_day[:4] in ("2024", "2025", "2026"):
+            if iso_day >= recent_since:
                 a_rec["yt_recent_plays"] += 1
             tid = f"{ak}::{tk}"
             t_rec = tracks[tid]
@@ -648,7 +681,7 @@ def build_taste_database(data_dir: str, db_path: str) -> dict:
             iso_day = parse_yt_date_iso(html_lib.unescape(raw_dt))
             a_rec = artists[akey]
             a_rec["yt_plays"] += 1
-            if iso_day[:4] in ("2024", "2025", "2026"):
+            if iso_day >= recent_since:
                 a_rec["yt_recent_plays"] += 1
 
             tid = f"{akey}::{tkey}"
@@ -751,6 +784,21 @@ def build_taste_database(data_dir: str, db_path: str) -> dict:
         lst[19] = round(100.0 * (lst[19] / max_mom), 2)
         normalized_artist_rows.append(tuple(lst))
 
+    # Everything slow is done; swap the new library in as one quick write
+    conn = connect(db_path)
+    conn.execute("DELETE FROM artists")
+    conn.execute("DELETE FROM tracks")
+    conn.execute("DELETE FROM cooccurrence")
+    conn.executemany(
+        """
+        INSERT INTO external_artists (artist_key, display_name, deezer_id, nb_fan, picture_url, updated_at)
+        VALUES (?, ?, ?, ?, ?, 'manual')
+        ON CONFLICT(artist_key) DO UPDATE SET
+            deezer_id = CASE WHEN excluded.deezer_id > 0 THEN excluded.deezer_id ELSE external_artists.deezer_id END,
+            picture_url = CASE WHEN excluded.picture_url != '' THEN excluded.picture_url ELSE external_artists.picture_url END
+        """,
+        seed_artist_rows,
+    )
     conn.executemany(
         "INSERT INTO artists VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         normalized_artist_rows,
@@ -799,7 +847,9 @@ def build_taste_database(data_dir: str, db_path: str) -> dict:
         "manual_favorites": len(manual_favorite_keys),
         "apple_music_tracks": am_ingested,
         "spotify_events": sp_ingested,
+        "youtube_playlist_videos": yt_pl_videos,
         "youtube_playlist_rows": yt_pl_ingested,
+        "youtube_playlist_lookups_pending": yt_pl_pending,
         "youtube_history_music_plays": yt_hist_ingested,
         "unique_artists": len(normalized_artist_rows),
         "unique_tracks": len(track_rows),

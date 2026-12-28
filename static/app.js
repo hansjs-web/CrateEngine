@@ -57,6 +57,59 @@ function normalizeKeyLocal(name) {
     .trim();
 }
 
+async function apiJson(path, options) {
+  let res;
+  try {
+    res = await fetch(path, options);
+  } catch (_) {
+    throw new Error("Can't reach CrateEngine. Is it still running on your computer?");
+  }
+  let data = null;
+  try {
+    data = await res.json();
+  } catch (_) {}
+  if (!res.ok || !data) throw new Error((data && data.error) || `CrateEngine returned an error (${res.status}).`);
+  return data;
+}
+
+function postJson(path, body) {
+  return apiJson(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+let errorToastTimer = null;
+function showErrorToast(msg) {
+  const toast = document.getElementById("error-toast");
+  toast.textContent = msg;
+  toast.classList.remove("hidden");
+  clearTimeout(errorToastTimer);
+  errorToastTimer = setTimeout(() => toast.classList.add("hidden"), 7000);
+}
+
+// Take a handled card off the screen. The list may have changed while the server was answering,
+// so find the card by the song itself, never by the position it had when it was clicked.
+function removeItemAndAdvance(item) {
+  const idx = state.items.indexOf(item);
+  if (idx < 0) return;
+  const wasPlaying = idx === state.currentIndex;
+  state.items.splice(idx, 1);
+  if (wasPlaying) {
+    state.currentIndex = -1;
+    if (idx < state.items.length) {
+      renderCards();
+      playIndex(idx);
+      return;
+    }
+    stopAllPlayback();
+  } else if (idx < state.currentIndex) {
+    state.currentIndex--;
+  }
+  renderCards();
+}
+
 function trackUiEvent(category, action, source = "ui", detail = "") {
   fetch("/api/ui_event", {
     method: "POST",
@@ -437,6 +490,8 @@ function bindOnboardingStudio() {
           state.lane = "all";
           switchToTab("discover");
           await fetchRecommendations(true);
+        } else {
+          showSetupToast(data.error || "Could not build your Taste Engine.", true);
         }
       } finally {
         saveSeedsBtn.disabled = false;
@@ -533,8 +588,16 @@ function bindFileDropzone(dropId, inputId, sourceKey) {
           showSetupToast(data.error || `Failed to import ${file.name}`, true);
           return;
         }
+        const st = data.stats;
+        let playlistNote = "";
+        if (data.playlist_csvs) {
+          playlistNote = ` Playlists: ${st.youtube_playlist_rows.toLocaleString()} of ${st.youtube_playlist_videos.toLocaleString()} videos recognized as songs.`;
+          if (st.youtube_playlist_lookups_pending) {
+            playlistNote += ` ${st.youtube_playlist_lookups_pending.toLocaleString()} titles couldn't be looked up yet; import the file again later to finish.`;
+          }
+        }
         showSetupToast(
-          `✅ Imported ${file.name}! Active Taste Brain: ${data.stats.unique_artists.toLocaleString()} artists & ${data.stats.unique_tracks.toLocaleString()} tracks.`
+          `✅ Imported ${file.name}!${playlistNote} Active Taste Brain: ${data.stats.unique_artists.toLocaleString()} artists & ${data.stats.unique_tracks.toLocaleString()} tracks.`
         );
       } catch (err) {
         showSetupToast(`Upload error on ${file.name}: ${err}`, true);
@@ -887,8 +950,7 @@ async function fetchRecommendations(useRefresh = false) {
   }
 
   try {
-    const res = await fetch(`/api/recommend?${params.toString()}`);
-    const data = await res.json();
+    const data = await apiJson(`/api/recommend?${params.toString()}`);
     if (data.needs_onboarding) {
       renderEmptyOnboardingPrompt();
       return;
@@ -898,6 +960,8 @@ async function fetchRecommendations(useRefresh = false) {
     renderActiveSeeds(data.active_seeds || []);
     renderCards();
     prefetchUpcomingYt(-1);
+  } catch (err) {
+    showErrorToast(`Couldn't load a new crate. ${err.message}`);
   } finally {
     statusEl.classList.add("hidden");
     gridEl.style.opacity = "1";
@@ -1060,49 +1124,34 @@ async function swapTrackAtIndex(idx, cardEl = null, uiSource = "card") {
     swapBtn.disabled = true;
   }
 
-  const wasPlaying = idx === state.currentIndex;
   const listenTelemetry = buildListenTelemetryForItem(item);
 
   try {
-    const res = await fetch("/api/swap_track", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        ...item,
-        is_familiar: item.is_familiar ? 1 : 0,
-        ...listenTelemetry,
-        _ui_source: uiSource,
-      }),
+    const data = await postJson("/api/swap_track", {
+      ...item,
+      is_familiar: item.is_familiar ? 1 : 0,
+      ...listenTelemetry,
+      _ui_source: uiSource,
     });
-    const data = await res.json();
 
+    const nowIdx = state.items.indexOf(item);
+    if (nowIdx < 0) return;
     if (data.replacement) {
-      state.items[idx] = data.replacement;
+      state.items[nowIdx] = data.replacement;
       renderCards();
-      const newCard = document.querySelector(`.track-card[data-index="${idx}"]`);
+      const newCard = document.querySelector(`.track-card[data-index="${nowIdx}"]`);
       if (newCard) newCard.classList.add("swapped-flash");
-      if (wasPlaying) {
-        playIndex(idx);
+      if (nowIdx === state.currentIndex) {
+        playIndex(nowIdx);
       } else {
-        resolveYtForItem(state.items[idx]);
+        resolveYtForItem(data.replacement);
       }
     } else {
-      state.items.splice(idx, 1);
-      if (wasPlaying) {
-        if (idx < state.items.length) {
-          state.currentIndex = -1;
-          renderCards();
-          playIndex(idx);
-          return;
-        } else {
-          stopAllPlayback();
-          state.currentIndex = -1;
-        }
-      } else if (idx < state.currentIndex) {
-        state.currentIndex--;
-      }
-      renderCards();
+      removeItemAndAdvance(item);
     }
+  } catch (err) {
+    showErrorToast(`Couldn't swap ${item.artist_name}. ${err.message}`);
+    renderCards();
   } finally {
     item._swapping = false;
   }
@@ -1280,7 +1329,8 @@ document.addEventListener("click", (ev) => {
 
 async function submitVote(idx, vote, cardEl = null, uiSource = "card", dislikeReason = "", likeReasons = []) {
   const item = state.items[idx];
-  if (!item) return;
+  if (!item || item._voting) return;
+  item._voting = true;
   closeDislikeMenu();
   closeLikeMenu();
 
@@ -1291,10 +1341,9 @@ async function submitVote(idx, vote, cardEl = null, uiSource = "card", dislikeRe
 
   const listenTelemetry = buildListenTelemetryForItem(item);
 
-  const resPromise = fetch("/api/feedback", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
+  const flash = new Promise((r) => setTimeout(r, vote >= 1 && cardEl ? 240 : 0));
+  try {
+    const data = await postJson("/api/feedback", {
       entity_type: isArtistBlock ? "artist" : "track",
       entity_key: isArtistBlock ? item.artist_key : item.track_id,
       artist_key: item.artist_key,
@@ -1317,36 +1366,16 @@ async function submitVote(idx, vote, cardEl = null, uiSource = "card", dislikeRe
       ...listenTelemetry,
       _ui_source: uiSource,
       vote: vote,
-    }),
-  });
-
-  if (vote >= 1 && cardEl) {
-    await new Promise((r) => setTimeout(r, 240));
-  }
-
-  const res = await resPromise;
-  const data = await res.json();
-  if (data.liked_bands_count !== undefined) {
+    });
     document.getElementById("crate-badge").textContent = `${data.liked_bands_count}`;
+    await flash;
+    removeItemAndAdvance(item);
+  } catch (err) {
+    showErrorToast(`Your vote on ${item.artist_name} wasn't saved. ${err.message}`);
+    renderCards();
+  } finally {
+    item._voting = false;
   }
-
-  const wasPlaying = idx === state.currentIndex;
-  state.items.splice(idx, 1);
-
-  if (wasPlaying) {
-    if (idx < state.items.length) {
-      state.currentIndex = -1;
-      renderCards();
-      playIndex(idx);
-      return;
-    } else {
-      stopAllPlayback();
-      state.currentIndex = -1;
-    }
-  } else if (idx < state.currentIndex) {
-    state.currentIndex--;
-  }
-  renderCards();
 }
 
 async function loadCrate() {
@@ -2194,56 +2223,78 @@ function bindNetworkModal() {
     if (ev.target === modal) close();
   });
 
+  const urlRow = (u) => `
+    <div class="net-url-row">
+      <code>${escapeHtml(u)}</code>
+      <button type="button" class="act-btn btn-copy-url" data-url="${escapeHtml(u)}">Copy</button>
+    </div>`;
+
+  const render = (info) => {
+    if (info.paired_device) {
+      bodyEl.innerHTML = `<p class="hint">This device is paired. To turn access off or pair another device, use this button on the computer running CrateEngine.</p>`;
+      return;
+    }
+    if (!info.enabled) {
+      bodyEl.innerHTML = `
+        <p class="hint" style="margin-bottom:14px;line-height:1.5;">
+          CrateEngine is private to this computer right now. Turn on access to get a QR code for your iPad or phone.
+          Only devices that scan it can get in.
+        </p>
+        <button type="button" class="btn-primary" data-wifi="on">Turn on iPad access</button>`;
+      return;
+    }
+    bodyEl.innerHTML = `
+      <div class="network-modal-split">
+        <div class="network-qr-box">
+          ${info.qr_svg || ""}
+          <div class="hint" style="margin-top:6px;text-align:center;">Scan once with each iPad or phone</div>
+        </div>
+        <div class="network-urls-col">
+          <div class="subchart-title" style="margin-top:0;">Or open this address</div>
+          ${(info.ip_urls || []).map(urlRow).join("") || `<p class="hint">Make sure Wi-Fi or Ethernet is connected.</p>`}
+          ${urlRow(info.bonjour_url)}
+          <p class="hint" style="line-height:1.45;">These addresses contain your access code, so share them only with people you want to let in.</p>
+          <div class="dislike-stat-card" style="margin-top:14px;">
+            <div style="font-size:12.5px;font-weight:700;color:#fde68a;">💡 iPad / iPhone Full-Screen App Tip</div>
+            <div class="hint" style="line-height:1.45;">
+              Once open in Safari, tap <b>Share (↑) → Add to Home Screen</b> for a custom icon and full-screen view synced live with this computer.
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px;">
+            <button type="button" class="act-btn" data-wifi="off">Turn off access</button>
+            <button type="button" class="act-btn" data-wifi="new" title="Every device has to scan the new QR code">New code (signs out all devices)</button>
+          </div>
+        </div>
+      </div>`;
+  };
+
+  bodyEl.addEventListener("click", async (ev) => {
+    const copyBtn = ev.target.closest(".btn-copy-url");
+    if (copyBtn) {
+      try {
+        await navigator.clipboard.writeText(copyBtn.dataset.url);
+        copyBtn.textContent = "Copied ✓";
+        setTimeout(() => (copyBtn.textContent = "Copy"), 1600);
+      } catch (_) {}
+      return;
+    }
+    const wifiBtn = ev.target.closest("[data-wifi]");
+    if (!wifiBtn) return;
+    wifiBtn.disabled = true;
+    try {
+      render(await postJson("/api/wifi_access", { enabled: wifiBtn.dataset.wifi !== "off", new_code: wifiBtn.dataset.wifi === "new" }));
+    } catch (err) {
+      showErrorToast(err.message);
+      wifiBtn.disabled = false;
+    }
+  });
+
   openBtn.addEventListener("click", async () => {
     modal.classList.remove("hidden");
     try {
-      const res = await fetch("/api/network_info");
-      const info = await res.json();
-      const ipRows = (info.ip_urls || [])
-        .map(
-          (u) => `
-          <div class="net-url-row">
-            <code>${escapeHtml(u)}</code>
-            <button type="button" class="act-btn btn-copy-url" data-url="${escapeHtml(u)}">Copy</button>
-          </div>`
-        )
-        .join("");
-
-      bodyEl.innerHTML = `
-        <div class="network-modal-split">
-          <div class="network-qr-box">
-            ${info.qr_svg || ""}
-            <div class="hint" style="margin-top:6px;text-align:center;">Scan with iPad / Phone Camera</div>
-          </div>
-          <div class="network-urls-col">
-            <div class="subchart-title" style="margin-top:0;">Direct Home Wi-Fi / LAN IP</div>
-            ${ipRows || `<p class="hint">Make sure Wi-Fi or Ethernet is connected.</p>`}
-            <div class="subchart-title" style="margin-top:14px;">Local Network Hostname</div>
-            <div class="net-url-row">
-              <code>${escapeHtml(info.bonjour_url || "")}</code>
-              <button type="button" class="act-btn btn-copy-url" data-url="${escapeHtml(info.bonjour_url || "")}">Copy</button>
-            </div>
-            <div class="dislike-stat-card" style="margin-top:14px;">
-              <div style="font-size:12.5px;font-weight:700;color:#fde68a;">💡 iPad / iPhone Full-Screen App Tip</div>
-              <div class="hint" style="line-height:1.45;">
-                Once open in Safari, tap <b>Share (↑) → Add to Home Screen</b> for a custom dock icon and full-screen app view synced live with this computer.
-              </div>
-            </div>
-          </div>
-        </div>
-      `;
-
-      bodyEl.querySelectorAll(".btn-copy-url").forEach((btn) => {
-        btn.addEventListener("click", async () => {
-          try {
-            await navigator.clipboard.writeText(btn.dataset.url);
-            btn.textContent = "Copied ✓";
-            setTimeout(() => (btn.textContent = "Copy"), 1600);
-          } catch (_) {}
-        });
-      });
-    } catch (_) {
-      bodyEl.innerHTML = `<p class="hint">Could not load network details.</p>`;
+      render(await apiJson("/api/network_info"));
+    } catch (err) {
+      bodyEl.innerHTML = `<p class="hint">${escapeHtml(err.message)}</p>`;
     }
   });
 }
