@@ -372,10 +372,12 @@ def deezer_fetch_mp3_preview(artist_name: str, track_name: str) -> str:
     """Return a signed 30s MP3 preview URL from Deezer (used on Windows/Linux when decoding without ffmpeg)."""
     q = urllib.parse.quote(f"{artist_name} {track_name}".strip())
     ak = normalize_artist_key(artist_name)
+    tk = normalize_track_key(track_name)
     data = http_get_json(f"https://api.deezer.com/search/track?q={q}&limit=5")
     for r in data.get("data") or []:
         r_artist = (r.get("artist") or {}).get("name") or ""
-        if (not ak or normalize_artist_key(r_artist) == ak) and r.get("preview"):
+        same_song = normalize_track_key(r.get("title") or "") == tk
+        if same_song and (not ak or normalize_artist_key(r_artist) == ak) and r.get("preview"):
             return r["preview"]
     return ""
 
@@ -440,27 +442,37 @@ def itunes_fetch_artist_tracks(artist_name: str, limit: int = 12, reserve: int =
     return artist_meta, tracks, answered
 
 
-def refresh_single_preview(artist_name: str, track_name: str) -> dict:
+def refresh_single_preview(artist_name: str, track_name: str, reserve: int = 0) -> dict:
+    """Preview and artwork for exactly this song, or {}. Never another song by the same artist."""
     q = urllib.parse.quote(f"{artist_name} {track_name}")
     ak = normalize_artist_key(artist_name)
+    tk = normalize_track_key(track_name)
 
-    for r in itunes_search(f"{artist_name} {track_name}", 6)[0]:
-        if normalize_artist_key(r.get("artistName") or "") == ak and r.get("previewUrl"):
+    for r in itunes_search(f"{artist_name} {track_name}", 6, reserve)[0]:
+        if (
+            normalize_artist_key(r.get("artistName") or "") == ak
+            and normalize_track_key(r.get("trackName") or "") == tk
+            and r.get("previewUrl")
+        ):
             return {
                 "preview_url": r["previewUrl"],
                 "apple_track_url": to_apple_music_app_url(r.get("trackViewUrl") or ""),
                 "artwork_url": (r.get("artworkUrl100") or "").replace("100x100bb", "600x600bb"),
+                "album_name": r.get("collectionName") or "",
+                "duration_sec": int((r.get("trackTimeMillis") or 0) / 1000),
             }
 
     dz_data = http_get_json(f"https://api.deezer.com/search/track?q={q}&limit=6")
     for r in dz_data.get("data") or []:
         r_artist = (r.get("artist") or {}).get("name") or ""
-        if normalize_artist_key(r_artist) == ak and r.get("preview"):
+        if normalize_artist_key(r_artist) == ak and normalize_track_key(r.get("title") or "") == tk and r.get("preview"):
             alb = r.get("album") or {}
             return {
                 "preview_url": r["preview"],
                 "apple_track_url": "",
                 "artwork_url": alb.get("cover_xl") or alb.get("cover_medium") or "",
+                "album_name": alb.get("title") or "",
+                "duration_sec": int(r.get("duration") or 0),
             }
     return {}
 
@@ -554,6 +566,43 @@ def expand_seed_artists(db_path: str, seed_artists: list[tuple[str, str]], max_w
     conn.commit()
     conn.close()
     return fetched_count
+
+
+def hydrate_exact_songs(db_path: str, songs: list[dict], max_workers: int = 4) -> None:
+    """Look up library songs that aren't among their artist's fetched hits, and remember what was found."""
+    conn = connect(db_path)
+    known = {
+        s["track_id"] for s in songs
+        if conn.execute("SELECT 1 FROM external_tracks WHERE ext_track_id = ? AND preview_url != ''", (s["track_id"],)).fetchone()
+    }
+    conn.close()
+
+    def _worker(song):
+        return song, refresh_single_preview(song["artist_name"], song["track_name"], reserve=4)
+
+    results = _run_all(_worker, [s for s in songs if s["track_id"] not in known], max_workers)
+
+    conn = connect(db_path)
+    conn.executemany(
+        """
+        INSERT INTO external_tracks (
+            ext_track_id, artist_key, artist_name, track_key, track_name,
+            album_name, duration_sec, preview_url, artwork_url, apple_track_url
+        ) VALUES (?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(ext_track_id) DO UPDATE SET
+            preview_url = excluded.preview_url,
+            artwork_url = CASE WHEN excluded.artwork_url != '' THEN excluded.artwork_url ELSE external_tracks.artwork_url END
+        """,
+        [
+            (
+                song["track_id"], song["artist_key"], song["artist_name"], song["track_key"], song["track_name"],
+                found["album_name"], found["duration_sec"], found["preview_url"], found["artwork_url"], found["apple_track_url"],
+            )
+            for song, found in results if found
+        ],
+    )
+    conn.commit()
+    conn.close()
 
 
 def hydrate_candidate_tracks(db_path: str, candidates: list[tuple[str, str, int]], max_workers: int = 4) -> int:

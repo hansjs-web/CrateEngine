@@ -24,6 +24,7 @@ from .providers import (
     ensure_yt_columns,
     expand_seed_artists,
     hydrate_candidate_tracks,
+    hydrate_exact_songs,
     itunes_fetch_artist_tracks,
     make_spotify_search_url,
     make_ytm_search_url,
@@ -1177,14 +1178,15 @@ def _generate_vault_rediscovery(db_path: str, lane: str, vocal_pref: str, limit:
             break
 
     hydrate_candidate_tracks(db_path, chosen_artists, max_workers=4)
+    hydrate_exact_songs(db_path, chosen_tracks)
 
     conn = connect(db_path)
     conn.row_factory = sqlite3.Row
     prelim = []
     for r in chosen_tracks:
         ext = conn.execute(
-            "SELECT * FROM external_tracks WHERE ext_track_id = ? OR (artist_key = ? AND preview_url != '') ORDER BY (ext_track_id = ?) DESC, rank_score DESC LIMIT 1",
-            (r["track_id"], r["artist_key"], r["track_id"]),
+            "SELECT * FROM external_tracks WHERE ext_track_id = ?",
+            (r["track_id"],),
         ).fetchone()
         preview_url = ext["preview_url"] if ext else ""
         prelim.append((r, ext, preview_url))

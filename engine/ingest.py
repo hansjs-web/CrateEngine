@@ -3,6 +3,7 @@ import html as html_lib
 import json
 import math
 import os
+import sqlite3
 import re
 from collections import Counter, defaultdict
 
@@ -170,6 +171,19 @@ def add_cooccurrence_pair(cooc: dict, a: str, b: str, w: float):
     cooc[pair] += w
 
 
+def _forget_wrong_song_audio(conn: sqlite3.Connection):
+    """
+    One-time cleanup. Forgotten Vault used to play and analyze another song by the same artist when it couldn't
+    find the right one. Such songs are exactly those never found online themselves. Votes are kept.
+    """
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    never_found = "NOT IN (SELECT ext_track_id FROM external_tracks)"
+    if "audio_features" in tables:
+        conn.execute(f"DELETE FROM audio_features WHERE track_id {never_found}")
+    if "feedback" in tables:
+        conn.execute(f"UPDATE feedback SET preview_url = '' WHERE entity_type = 'track' AND entity_key {never_found}")
+
+
 def ensure_core_schema(db_path: str):
     os.makedirs(os.path.dirname(db_path), exist_ok=True)
     conn = connect(db_path)
@@ -177,6 +191,9 @@ def ensure_core_schema(db_path: str):
     cols = {r[1] for r in conn.execute("PRAGMA table_info(external_artists)")}
     if "genre_checked" not in cols:
         conn.execute("ALTER TABLE external_artists ADD COLUMN genre_checked INTEGER DEFAULT 0")
+    if conn.execute("PRAGMA user_version").fetchone()[0] < 1:
+        _forget_wrong_song_audio(conn)
+        conn.execute("PRAGMA user_version = 1")
     conn.commit()
     conn.close()
 

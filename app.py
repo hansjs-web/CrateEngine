@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import csv
+import errno
 import json
 import os
 import re
@@ -935,12 +936,34 @@ WIFI = WifiGateway(port=PORT + 1)
 
 
 def make_local_server(port: int) -> ThreadingHTTPServer:
-    return ThreadingHTTPServer(("127.0.0.1", port), DiscoveryRequestHandler)
+    server = ThreadingHTTPServer(("127.0.0.1", port), DiscoveryRequestHandler, bind_and_activate=False)
+    # On Windows this option would let two running copies silently share one address
+    server.allow_reuse_address = os.name != "nt"
+    try:
+        server.server_bind()
+        server.server_activate()
+    except OSError:
+        server.server_close()
+        raise
+    return server
+
+
+def explain_address_in_use():
+    print("\nCrateEngine is already running, so this copy didn't start.")
+    print("  1. Find the other CrateEngine window, press Control + C in it, and close it.")
+    print("  2. Start this copy again.")
+    print(f"\nIf you can't find that window, restart your computer. (Another app could also be using port {PORT}.)\n")
 
 
 def main():
+    try:
+        server = make_local_server(PORT)
+    except OSError as exc:
+        if exc.errno != errno.EADDRINUSE:
+            raise
+        explain_address_in_use()
+        sys.exit(1)
     ensure_core_schema(DB_PATH)
-    server = make_local_server(PORT)
     local_url = f"http://127.0.0.1:{PORT}"
     try:
         WIFI.start_if_enabled()
