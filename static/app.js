@@ -1982,7 +1982,16 @@ async function playViaAppleAudio(item, idx, retried = false) {
     if (idx >= 0) handleClipFinished();
   };
 
-  if (!url) return;
+  if (!url) {
+    showErrorToast(`No audio found for "${item.track_name}" by ${item.artist_name}.`);
+    updatePlayUI();
+    // Keep hands-free listening going, unless something else was picked in the meantime
+    const seq = playerDeck.playSeq;
+    setTimeout(() => {
+      if (idx >= 0 && seq === playerDeck.playSeq) handleClipFinished();
+    }, 2500);
+    return;
+  }
   audio.src = url;
   try {
     await audio.play();
